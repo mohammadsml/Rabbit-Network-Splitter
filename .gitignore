@@ -1,0 +1,8 @@
+# Build artifacts
+*.app/
+*.zip
+*.iconset/
+.build/
+
+# macOS
+.DS_Store
