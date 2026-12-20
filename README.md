@@ -26,10 +26,10 @@
 
 Because this app is not notarized with a paid Apple Developer certificate, macOS Gatekeeper may show a warning on first launch.
 
-### Option 1: Download from Releases
+### Option 1: Download from Releases (`.dmg` or `.zip`)
 
-1. Go to the [Releases](https://github.com/mohammadsml/Rabbit-Network-Splitter/releases) page and download the latest `Rabbit-Network-Splitter-*.zip`.
-2. Unzip the archive and drag **`Rabbit Network Splitter.app`** into your **`/Applications`** folder.
+1. Go to the [Releases](https://github.com/mohammadsml/Rabbit-Network-Splitter/releases) page and download either **`Rabbit-Network-Splitter-v1.1.0-macOS.dmg`** (recommended) or `.zip`.
+2. Open the `.dmg` (or unzip the `.zip`) and drag **`Rabbit Network Splitter.app`** into the **`Applications`** folder.
 3. Remove the macOS quarantine attribute using Terminal:
 
 ```bash
