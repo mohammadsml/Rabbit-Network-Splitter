@@ -60,7 +60,7 @@ open "/Applications/Rabbit Network Splitter.app"
 
 1. Launch **Rabbit Network Splitter** and verify your detected **Wi-Fi** and **LAN** gateways (or check **Manual GW** to override).
 2. *(Optional)* Click **No-Password** in the top bar once to allow passwordless `/sbin/route` updates.
-3. *(For split-horizon domains)* Click **DNS List**, add your local/corporate DNS server (e.g. `Tata DNS` / `192.168.156.1`), then select it on your domain row and keep **`hosts`** checked.
+3. *(For split-horizon domains)* Click **DNS List**, add your local/corporate DNS server (e.g. `Office DNS` / `8.8.8.8`), then select it on your domain row and keep **`hosts`** checked.
 4. Pick **Wi-Fi** or **LAN** for each rule and click **Apply Routes**.
 5. Use **Remove Rules** to undo the app's routes and clean its `/etc/hosts` & `/etc/resolver/` entries, or **Reset Routes** to remove all custom static routes from the routing table.
 

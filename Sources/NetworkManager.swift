@@ -34,8 +34,21 @@ final class NetworkManager: ObservableObject {
     @Published var newDNSServerID: UUID? = nil
     @Published var showLogs: Bool = false
     @Published var showResetConfirm: Bool = false
+    @Published var showScanAppsSheet: Bool = false
     @Published var hasPasswordlessRoute: Bool = false
+    @Published var themeMode: AppThemeMode = .light
 
+    // Serverless GitHub update checker
+    @Published var isCheckingUpdate: Bool = false
+    @Published var updateAvailableVersion: String? = nil
+    @Published var updateReleaseURL: String? = nil
+    @Published var updateDownloadURL: String? = nil
+    @Published var updateNotes: String = ""
+    @Published var showUpdateAlert: Bool = false
+    @Published var updateAlertTitle: String = ""
+    @Published var updateAlertMessage: String = ""
+
+    let appScanner = AppScanner()
     let store = RuleStore()
     nonisolated static let hostsBeginMarker = "# BEGIN WiFiBypass"
     nonisolated static let hostsEndMarker = "# END WiFiBypass"
@@ -43,20 +56,151 @@ final class NetworkManager: ObservableObject {
     init() {
         rules = store.load()
         dnsServers = store.loadDNS()
+        if let savedTheme = UserDefaults.standard.string(forKey: "themeMode"),
+           let mode = AppThemeMode(rawValue: savedTheme) {
+            themeMode = mode
+        }
         hasPasswordlessRoute = Self.checkPasswordlessRoute()
         refreshNetworkAndStatus()
         seedDefaultDNSIfNeeded()
     }
 
+    func cycleThemeMode() {
+        let all = AppThemeMode.allCases
+        guard let idx = all.firstIndex(of: themeMode) else { return }
+        let next = all[(idx + 1) % all.count]
+        themeMode = next
+        UserDefaults.standard.set(next.rawValue, forKey: "themeMode")
+        log("Theme switched to \(next.label)")
+    }
+
+    var currentVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.3"
+    }
+
+    func checkForUpdates(silent: Bool = false) {
+        guard !isCheckingUpdate else { return }
+        guard let url = URL(string: "https://api.github.com/repos/mohammadsml/Rabbit-Network-Splitter/releases/latest") else { return }
+        isCheckingUpdate = true
+        if !silent {
+            log("Checking GitHub for updates (current: v\(currentVersion))...")
+        }
+
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("RabbitNetworkSplitter/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+        let current = currentVersion
+        Task {
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                isCheckingUpdate = false
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tagName = json["tag_name"] as? String else {
+                    if !silent {
+                        updateAlertTitle = "Update Check Failed"
+                        updateAlertMessage = "Could not reach GitHub Releases. Please check your internet connection."
+                        showUpdateAlert = true
+                    }
+                    return
+                }
+
+                let remoteClean = tagName.trimmingCharacters(in: CharacterSet(charactersIn: "vV "))
+                let htmlURL = (json["html_url"] as? String) ?? "https://github.com/mohammadsml/Rabbit-Network-Splitter/releases"
+                let notes = (json["body"] as? String) ?? ""
+                var dmgURL: String? = nil
+                if let assets = json["assets"] as? [[String: Any]] {
+                    for asset in assets {
+                        if let name = asset["name"] as? String, name.hasSuffix(".dmg"),
+                           let dl = asset["browser_download_url"] as? String {
+                            dmgURL = dl
+                            break
+                        }
+                    }
+                }
+
+                if Self.compareVersions(remoteClean, isNewerThan: current) {
+                    updateAvailableVersion = tagName
+                    updateReleaseURL = htmlURL
+                    updateDownloadURL = dmgURL
+                    updateNotes = notes
+                    log("Update available: \(tagName) (current: v\(current))")
+                    updateAlertTitle = "Update Available: \(tagName)"
+                    let preview = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let shortNotes = preview.isEmpty ? "" : "\n\n" + String(preview.prefix(260))
+                    updateAlertMessage = "You are using v\(current). A new version (\(tagName)) is available on GitHub.\(shortNotes)"
+                    showUpdateAlert = true
+                } else {
+                    updateAvailableVersion = nil
+                    log("App is up to date (v\(current), latest: \(tagName))")
+                    if !silent {
+                        updateAlertTitle = "You're Up to Date"
+                        updateAlertMessage = "Rabbit Network Splitter v\(current) is the latest version."
+                        showUpdateAlert = true
+                    }
+                }
+            } catch {
+                isCheckingUpdate = false
+                log("Update check error: \(error.localizedDescription)")
+                if !silent {
+                    updateAlertTitle = "Update Check Failed"
+                    updateAlertMessage = error.localizedDescription
+                    showUpdateAlert = true
+                }
+            }
+        }
+    }
+
+    func openUpdateDownload() {
+        let target = updateDownloadURL ?? updateReleaseURL ?? "https://github.com/mohammadsml/Rabbit-Network-Splitter/releases"
+        if let url = URL(string: target) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    nonisolated private static func compareVersions(_ remote: String, isNewerThan local: String) -> Bool {
+        let rParts = remote.split(separator: ".").compactMap { Int($0) }
+        let lParts = local.split(separator: ".").compactMap { Int($0) }
+        let count = max(rParts.count, lParts.count)
+        for i in 0..<count {
+            let r = i < rParts.count ? rParts[i] : 0
+            let l = i < lParts.count ? lParts[i] : 0
+            if r != l { return r > l }
+        }
+        return false
+    }
+
+    func importScannedIPs(_ ips: [String], appName: String, routeVia: RouteInterfaceOption) {
+        var added = 0
+        for raw in ips {
+            let ip = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard IPValidator.isValidIPv4(ip) else { continue }
+            if rules.contains(where: { $0.target == ip }) { continue }
+            rules.append(RouteRule(
+                target: ip,
+                note: appName,
+                isEnabled: true,
+                routeVia: routeVia,
+                dnsServerID: nil,
+                syncHosts: false
+            ))
+            added += 1
+        }
+        if added > 0 {
+            saveRules()
+            refreshRouteStatuses()
+            log("Imported \(added) IP(s) from \(appName) via \(routeVia.label)")
+        } else {
+            log("No new IPs imported from \(appName) (already in list).")
+        }
+    }
+
     private func seedDefaultDNSIfNeeded() {
         guard dnsServers.isEmpty else { return }
-        if let gw = wifiEndpoint?.gateway, IPValidator.isValidIPv4(gw) {
-            dnsServers.append(DNSServer(name: "Wi-Fi DNS", ip: gw))
-        }
-        if !dnsServers.isEmpty {
-            store.saveDNS(dnsServers)
-            log("Seeded default DNS list with \(dnsServers.map(\.displayLabel).joined(separator: ", "))")
-        }
+        dnsServers.append(DNSServer(name: "Google DNS", ip: "8.8.8.8"))
+        store.saveDNS(dnsServers)
+        log("Seeded default DNS list with Google DNS (8.8.8.8)")
     }
 
     func activeGateway(for option: RouteInterfaceOption) -> String {
@@ -100,7 +244,7 @@ final class NetworkManager: ObservableObject {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanIP = ip.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty else {
-            lastError = "Enter a name for the DNS server (e.g. Tata DNS)."
+            lastError = "Enter a name for the DNS server (e.g. Office DNS)."
             return false
         }
         guard IPValidator.isValidIPv4(cleanIP) else {

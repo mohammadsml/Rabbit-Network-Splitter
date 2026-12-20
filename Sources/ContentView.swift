@@ -1,7 +1,16 @@
 import SwiftUI
 
 struct ContentView: View {
-    @StateObject private var manager = NetworkManager()
+    @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject var manager: NetworkManager
+
+    private var isDark: Bool {
+        switch manager.themeMode {
+        case .dark: return true
+        case .light: return false
+        case .system: return colorScheme == .dark
+        }
+    }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -21,14 +30,36 @@ struct ContentView: View {
             footerBar
         }
         .padding(16)
-        .frame(minWidth: 780, minHeight: 600)
+        .frame(minWidth: 800, minHeight: 610)
+        .preferredColorScheme(manager.themeMode.colorScheme)
+        .sheet(isPresented: $manager.showScanAppsSheet) {
+            ScanAppsSheet(manager: manager, scanner: manager.appScanner)
+                .preferredColorScheme(manager.themeMode.colorScheme)
+        }
         .alert("Reset All Static Routes?", isPresented: $manager.showResetConfirm) {
             Button("Cancel", role: .cancel) {}
             Button("Reset \(manager.staticRouteCount) Route(s)", role: .destructive) {
                 manager.resetAllStaticRoutes()
             }
         } message: {
-            Text("This removes all custom static routes (like 192.168.x.x or 31.47.x.x entries) from the macOS routing table. ExpressVPN and default Wi-Fi/LAN DHCP routes are preserved.")
+            Text("This removes all custom static routes (like 192.168.x.x or 10.x.x.x entries) from the macOS routing table. ExpressVPN and default Wi-Fi/LAN DHCP routes are preserved.")
+        }
+        .alert(manager.updateAlertTitle, isPresented: $manager.showUpdateAlert) {
+            if manager.updateAvailableVersion != nil {
+                Button("Download Update") {
+                    manager.openUpdateDownload()
+                }
+                if let page = manager.updateReleaseURL, let url = URL(string: page) {
+                    Button("Release Page") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+                Button("Later", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {}
+            }
+        } message: {
+            Text(manager.updateAlertMessage)
         }
     }
 
@@ -68,9 +99,25 @@ struct ContentView: View {
                         .disabled(manager.isBusy)
                     }
 
+                    Button {
+                        manager.showScanAppsSheet = true
+                    } label: {
+                        Label("Scan Apps", systemImage: "app.connected.to.app.below.fill")
+                    }
+                    .controlSize(.small)
+                    .help("Scan running macOS apps and import their active IPv4 connections")
+
                     Toggle("DNS List (\(manager.dnsServers.count))", isOn: $manager.showDNSManager)
                         .toggleStyle(.button)
                         .controlSize(.small)
+
+                    Button {
+                        manager.cycleThemeMode()
+                    } label: {
+                        Image(systemName: manager.themeMode.iconName)
+                    }
+                    .controlSize(.small)
+                    .help("Theme: \(manager.themeMode.label) (click to switch Light / Dark / Auto)")
 
                     Button {
                         manager.refreshNetworkAndStatus()
@@ -153,12 +200,12 @@ struct ContentView: View {
         GroupBox("Custom DNS Servers") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    TextField("Name (e.g. Tata DNS)", text: $manager.newDNSName)
+                    TextField("Name (e.g. Google DNS)", text: $manager.newDNSName)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 180)
                         .onSubmit(submitNewDNS)
 
-                    TextField("DNS IP (e.g. 192.168.156.1)", text: $manager.newDNSIP)
+                    TextField("DNS IP (e.g. 8.8.8.8)", text: $manager.newDNSIP)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.body, design: .monospaced))
                         .frame(width: 200)
@@ -170,6 +217,7 @@ struct ContentView: View {
                         Label("Add DNS", systemImage: "plus")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(RabbitTheme.accent)
                     .controlSize(.small)
                     .disabled(manager.newDNSName.trimmingCharacters(in: .whitespaces).isEmpty || manager.newDNSIP.trimmingCharacters(in: .whitespaces).isEmpty)
 
@@ -218,7 +266,7 @@ struct ContentView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    TextField("IP, CIDR, or domain (e.g. 192.168.10.0/24 or portal.tiddev.com)", text: $manager.newTarget)
+                    TextField("IP, CIDR, or domain (e.g. 192.168.10.0/24 or app.example.com)", text: $manager.newTarget)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.body, design: .monospaced))
                         .onSubmit(submitNewRule)
@@ -252,6 +300,7 @@ struct ContentView: View {
                         Label("Add", systemImage: "plus")
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(RabbitTheme.accent)
                     .disabled(manager.newTarget.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
 
@@ -338,8 +387,8 @@ struct ContentView: View {
                                             .font(.caption2.weight(.medium))
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
-                                            .background(Color.accentColor.opacity(0.14))
-                                            .foregroundStyle(Color.accentColor)
+                                            .background(isDark ? Color.white.opacity(0.14) : Color.accentColor.opacity(0.14))
+                                            .foregroundStyle(isDark ? Color(white: 0.88) : RabbitTheme.accent)
                                             .clipShape(Capsule())
                                     }
                                 }
@@ -459,6 +508,7 @@ struct ContentView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            .tint(RabbitTheme.accent)
             .disabled(manager.isBusy)
 
             Button {
@@ -512,6 +562,7 @@ struct ContentView: View {
                     manager.openLogFile()
                 }
                 .buttonStyle(.link)
+                .foregroundStyle(isDark ? Color(white: 0.85) : RabbitTheme.accent)
                 .font(.caption)
             }
         }
@@ -519,9 +570,41 @@ struct ContentView: View {
 
     private var footerBar: some View {
         HStack(spacing: 6) {
-            Text("v1.1.0")
+            Text("v\(manager.currentVersion)")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
+            Text("•")
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+            Button {
+                if manager.updateAvailableVersion != nil {
+                    manager.openUpdateDownload()
+                } else {
+                    manager.checkForUpdates(silent: false)
+                }
+            } label: {
+                if manager.isCheckingUpdate {
+                    HStack(spacing: 4) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text("Checking...")
+                    }
+                } else if let latest = manager.updateAvailableVersion {
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 6, height: 6)
+                        Text("Update \(latest)")
+                    }
+                } else {
+                    Text("Check Update")
+                }
+            }
+            .buttonStyle(.link)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(manager.updateAvailableVersion != nil ? Color.green : Color.blue)
+            .disabled(manager.isCheckingUpdate)
+
             Text("•")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -532,6 +615,8 @@ struct ContentView: View {
             if let repoURL = URL(string: "https://github.com/mohammadsml/Rabbit-Network-Splitter") {
                 Link("github.com/mohammadsml/Rabbit-Network-Splitter", destination: repoURL)
                     .font(.caption2)
+                    .foregroundStyle(isDark ? Color(white: 0.85) : RabbitTheme.accent)
+                    .tint(isDark ? Color(white: 0.85) : RabbitTheme.accent)
             }
         }
         .padding(.horizontal, 4)

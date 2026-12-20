@@ -20,6 +20,8 @@ swiftc \
     -O \
     -o "${MACOS_DIR}/${EXEC_NAME}" \
     Sources/Models.swift \
+    Sources/AppScanner.swift \
+    Sources/ScanAppsSheet.swift \
     Sources/NetworkManager.swift \
     Sources/ContentView.swift \
     Sources/WiFiBypassApp.swift \
