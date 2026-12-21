@@ -281,19 +281,26 @@ final class NetworkManager: ObservableObject {
     func addRule(target: String, note: String, routeVia: RouteInterfaceOption, dnsServerID: UUID?) -> Bool {
         let trimmedTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let kind = IPValidator.classify(trimmedTarget) else {
-            lastError = "Invalid IP, CIDR, or domain. Examples: 192.168.1.50, 192.168.10.0/24, portal.company.com"
+            lastError = "Invalid IP, CIDR, domain, or wildcard. Examples: 192.168.1.50, 192.168.10.0/24, app.example.com, *.ir"
             return false
         }
 
         let cleanTarget: String
         let isDomainRule: Bool
+        let isWildcardRule: Bool
         switch kind {
         case .ipOrCIDR(let normalized):
             cleanTarget = normalized
             isDomainRule = false
+            isWildcardRule = false
         case .domain(let host):
             cleanTarget = host
             isDomainRule = true
+            isWildcardRule = false
+        case .wildcardDomain(let wildcard):
+            cleanTarget = wildcard
+            isDomainRule = false
+            isWildcardRule = true
         }
 
         if rules.contains(where: { $0.target == cleanTarget }) {
@@ -302,17 +309,22 @@ final class NetworkManager: ObservableObject {
         }
 
         lastError = nil
+        let effectiveDNSID: UUID? = (isDomainRule || isWildcardRule) ? (dnsServerID ?? (isWildcardRule ? dnsServers.first?.id : nil)) : nil
         let newRule = RouteRule(
             target: cleanTarget,
             note: note.trimmingCharacters(in: .whitespacesAndNewlines),
             routeVia: routeVia,
-            dnsServerID: isDomainRule ? dnsServerID : nil,
-            syncHosts: isDomainRule
+            dnsServerID: effectiveDNSID,
+            syncHosts: isDomainRule || isWildcardRule
         )
         rules.append(newRule)
         saveRules()
-        if isDomainRule {
-            let dnsLabel = dnsServer(for: dnsServerID)?.displayLabel ?? "System DNS"
+        if isWildcardRule {
+            let dnsLabel = dnsServer(for: effectiveDNSID)?.displayLabel ?? "Select a DNS"
+            log("Added wildcard DNS rule: \(cleanTarget) (DNS: \(dnsLabel))")
+            refreshRouteStatuses()
+        } else if isDomainRule {
+            let dnsLabel = dnsServer(for: effectiveDNSID)?.displayLabel ?? "System DNS"
             log("Added domain: \(cleanTarget) via \(routeVia.label) (DNS: \(dnsLabel))")
             resolveDomainRule(id: newRule.id)
         } else {
@@ -336,7 +348,11 @@ final class NetworkManager: ObservableObject {
         saveRules()
         let dnsLabel = dnsServer(for: dnsID)?.displayLabel ?? "System DNS"
         log("Updated \(rules[idx].target) DNS to \(dnsLabel)")
-        resolveDomainRule(id: ruleID)
+        if rules[idx].isWildcardDomain {
+            refreshRouteStatuses()
+        } else {
+            resolveDomainRule(id: ruleID)
+        }
     }
 
     func setRuleSyncHosts(ruleID: UUID, enabled: Bool) {
@@ -411,6 +427,26 @@ final class NetworkManager: ObservableObject {
 
         for i in rules.indices {
             let rule = rules[i]
+            if rule.isWildcardDomain {
+                guard let suffix = rule.wildcardSuffix,
+                      let dnsIP = dnsServer(for: rule.dnsServerID)?.ip,
+                      IPValidator.isValidIPv4(dnsIP) else {
+                    rules[i].isActive = false
+                    rules[i].actualRouteDesc = "Select DNS"
+                    continue
+                }
+                let resolverPath = "/etc/resolver/\(suffix)"
+                if let content = try? String(contentsOfFile: resolverPath, encoding: .utf8),
+                   content.contains("nameserver \(dnsIP)") {
+                    rules[i].isActive = true
+                    rules[i].actualRouteDesc = "DNS Active"
+                } else {
+                    rules[i].isActive = false
+                    rules[i].actualRouteDesc = "Not applied"
+                }
+                continue
+            }
+
             let expectedGW = rule.routeVia == .wifi ? wifiGW : lanGW
             let expectedDev = rule.routeVia == .wifi ? wifiDev : lanDev
 
@@ -460,7 +496,7 @@ final class NetworkManager: ObservableObject {
         let wifiGW = activeGateway(for: .wifi)
         let lanGW = activeGateway(for: .lan)
 
-        for rule in snapshot where rule.isEnabled {
+        for rule in snapshot where rule.isEnabled && !rule.isWildcardDomain {
             let gw = rule.routeVia == .wifi ? wifiGW : lanGW
             guard IPValidator.isValidIPv4(gw) else {
                 errors.append("\(rule.target): missing valid \(rule.routeVia.label) gateway IP.")
@@ -515,11 +551,24 @@ final class NetworkManager: ObservableObject {
 
     func buildDesiredResolvers(rules snapshot: [RouteRule]) -> [(domain: String, dnsIP: String)] {
         var list: [(domain: String, dnsIP: String)] = []
-        for rule in snapshot where rule.isEnabled && rule.isDomain && rule.syncHosts {
-            guard let dnsIP = dnsServer(for: rule.dnsServerID)?.ip,
-                  IPValidator.isValidIPv4(dnsIP),
-                  IPValidator.isValidDomain(rule.target) else { continue }
-            list.append((domain: rule.target, dnsIP: dnsIP))
+        var seen = Set<String>()
+        for rule in snapshot where rule.isEnabled {
+            if rule.isWildcardDomain {
+                guard let suffix = rule.wildcardSuffix,
+                      let dnsIP = dnsServer(for: rule.dnsServerID)?.ip,
+                      IPValidator.isValidIPv4(dnsIP),
+                      IPValidator.isValidResolverSuffix(suffix),
+                      !seen.contains(suffix) else { continue }
+                seen.insert(suffix)
+                list.append((domain: suffix, dnsIP: dnsIP))
+            } else if rule.isDomain && rule.syncHosts {
+                guard let dnsIP = dnsServer(for: rule.dnsServerID)?.ip,
+                      IPValidator.isValidIPv4(dnsIP),
+                      IPValidator.isValidDomain(rule.target),
+                      !seen.contains(rule.target) else { continue }
+                seen.insert(rule.target)
+                list.append((domain: rule.target, dnsIP: dnsIP))
+            }
         }
         return list
     }
@@ -559,7 +608,7 @@ final class NetworkManager: ObservableObject {
     func applyRoutes() {
         lastError = nil
         guard rules.contains(where: { $0.isEnabled }) else {
-            lastError = "Enable at least one IP, CIDR, or domain rule first."
+            lastError = "Enable at least one IP, CIDR, domain, or wildcard rule first."
             return
         }
 
@@ -568,7 +617,7 @@ final class NetworkManager: ObservableObject {
             let server = dnsServer(for: rule.dnsServerID)
             return (rule.id, rule.target, server?.ip, server?.displayLabel ?? "System DNS")
         }
-        log("Applying enabled routes...")
+        log("Applying enabled routes & DNS resolvers...")
 
         Task {
             if !enabledDomains.isEmpty {
@@ -589,10 +638,13 @@ final class NetworkManager: ObservableObject {
             }
 
             let built = buildApplyRouteCommands(rules: rules)
-            guard !built.commands.isEmpty else {
+            let hostEntries = buildDesiredHostsEntries(rules: rules)
+            let resolvers = buildDesiredResolvers(rules: rules)
+
+            guard !built.commands.isEmpty || !hostEntries.isEmpty || !resolvers.isEmpty else {
                 isBusy = false
                 lastError = built.errors.isEmpty
-                    ? "No valid IPs found to apply."
+                    ? "No valid IPs or custom DNS resolvers found to apply (select a DNS server for wildcard rules)."
                     : built.errors.joined(separator: " | ")
                 log("Apply aborted: \(lastError ?? "")")
                 return
@@ -602,21 +654,27 @@ final class NetworkManager: ObservableObject {
                 log("Warnings: \(built.errors.joined(separator: " | "))")
             }
 
-            let routeResult = await Task.detached(priority: .userInitiated) {
-                Self.executeRouteCommands(built.commands)
-            }.value
+            var routeSucceeded = true
+            if !built.commands.isEmpty {
+                let routeResult = await Task.detached(priority: .userInitiated) {
+                    Self.executeRouteCommands(built.commands)
+                }.value
 
-            var hostsMessage: String? = nil
-            switch routeResult {
-            case .success(let output):
-                let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    log("Route output: \(trimmed)")
+                switch routeResult {
+                case .success(let output):
+                    let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        log("Route output: \(trimmed)")
+                    }
+                    log("Routes applied successfully.")
+                case .failure(let error):
+                    routeSucceeded = false
+                    lastError = error.localizedDescription
+                    log("Error: \(error.localizedDescription)")
                 }
-                log("Routes applied successfully.")
+            }
 
-                let hostEntries = buildDesiredHostsEntries(rules: rules)
-                let resolvers = buildDesiredResolvers(rules: rules)
+            if routeSucceeded {
                 let hostsResult = await Task.detached(priority: .userInitiated) {
                     Self.syncHostsAndResolvers(entries: hostEntries, resolvers: resolvers)
                 }.value
@@ -626,20 +684,13 @@ final class NetworkManager: ObservableObject {
                         log(msg)
                     }
                 case .failure(let err):
-                    hostsMessage = err.localizedDescription
+                    lastError = err.localizedDescription
                     log("Split-DNS sync error: \(err.localizedDescription)")
                 }
-
                 hasPasswordlessRoute = Self.checkPasswordlessRoute()
                 refreshRouteStatuses()
-            case .failure(let error):
-                lastError = error.localizedDescription
-                log("Error: \(error.localizedDescription)")
             }
 
-            if let hostsMessage = hostsMessage {
-                lastError = hostsMessage
-            }
             isBusy = false
         }
     }
@@ -838,7 +889,7 @@ final class NetworkManager: ObservableObject {
 
         var desiredResolvers: [String: String] = [:]
         for item in resolvers {
-            guard IPValidator.isValidDomain(item.domain), IPValidator.isValidIPv4(item.dnsIP) else { continue }
+            guard IPValidator.isValidResolverSuffix(item.domain), IPValidator.isValidIPv4(item.dnsIP) else { continue }
             desiredResolvers[item.domain] = "\(resolverMarker)\nnameserver \(item.dnsIP)\n"
         }
 
@@ -871,12 +922,12 @@ final class NetworkManager: ObservableObject {
             shellSteps.append("/bin/mkdir -p /etc/resolver && /bin/chmod 755 /etc/resolver")
             // Remove stale managed resolver files
             for (domain, _) in existingManaged where desiredResolvers[domain] == nil {
-                guard IPValidator.isValidDomain(domain) else { continue }
+                guard IPValidator.isValidResolverSuffix(domain) else { continue }
                 shellSteps.append("/bin/rm -f '/etc/resolver/\(domain)'")
             }
             // Write new/updated managed resolver files
             for (domain, content) in desiredResolvers where existingManaged[domain] != content {
-                guard IPValidator.isValidDomain(domain) else { continue }
+                guard IPValidator.isValidResolverSuffix(domain) else { continue }
                 let tempURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("wifibypass-res-\(UUID().uuidString).tmp")
                 do {
                     try content.write(to: tempURL, atomically: true, encoding: .utf8)

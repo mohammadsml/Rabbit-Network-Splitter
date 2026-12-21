@@ -100,8 +100,17 @@ struct RouteRule: Identifiable, Codable, Equatable {
         target.contains("/")
     }
 
+    var isWildcardDomain: Bool {
+        IPValidator.isValidWildcardDomain(target)
+    }
+
+    /// For `*.ir` returns `ir`; for `*.example.com` returns `example.com`.
+    var wildcardSuffix: String? {
+        IPValidator.extractWildcardSuffix(from: target)
+    }
+
     var isDomain: Bool {
-        !IPValidator.isValidTarget(target) && IPValidator.isValidDomain(target)
+        !isWildcardDomain && !IPValidator.isValidTarget(target) && IPValidator.isValidDomain(target)
     }
 
     var normalizedDisplay: String {
@@ -109,6 +118,9 @@ struct RouteRule: Identifiable, Codable, Equatable {
     }
 
     var routeArgs: [String] {
+        if isWildcardDomain {
+            return []
+        }
         if isDomain {
             return resolvedIPs.filter { IPValidator.isValidIPv4($0) }.map { "-host \($0)" }
         }
@@ -118,6 +130,9 @@ struct RouteRule: Identifiable, Codable, Equatable {
     }
 
     var probeIPs: [String] {
+        if isWildcardDomain {
+            return []
+        }
         if isDomain {
             return resolvedIPs.filter { IPValidator.isValidIPv4($0) }
         }
@@ -132,6 +147,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
 enum TargetKind {
     case ipOrCIDR(String)
     case domain(String)
+    case wildcardDomain(String)
 }
 
 enum IPValidator {
@@ -187,6 +203,44 @@ enum IPValidator {
         return s
     }
 
+    /// Validates a safe DNS suffix for `/etc/resolver/<suffix>` (1+ labels, e.g. `ir`, `example.com`).
+    static func isValidResolverSuffix(_ suffix: String) -> Bool {
+        guard !suffix.isEmpty, suffix.count <= 253 else { return false }
+        guard !isValidIPv4(suffix) else { return false }
+        let labels = suffix.split(separator: ".", omittingEmptySubsequences: false)
+        guard !labels.isEmpty else { return false }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789-")
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63 else { return false }
+            guard !label.hasPrefix("-"), !label.hasSuffix("-") else { return false }
+            guard label.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return false }
+        }
+        // Single-label TLD/suffix must contain at least one letter (avoid bare numbers)
+        if labels.count == 1 && !suffix.contains(where: { $0.isLetter }) {
+            return false
+        }
+        return true
+    }
+
+    /// Accepts `*.ir`, `.ir`, `*.example.com`, `.example.com` and returns the clean suffix (e.g. `ir` or `example.com`).
+    static func extractWildcardSuffix(from input: String) -> String? {
+        var s = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s.hasPrefix("*.") {
+            s = String(s.dropFirst(2))
+        } else if s.hasPrefix(".") {
+            s = String(s.dropFirst(1))
+        } else {
+            return nil
+        }
+        if s.hasSuffix(".") { s.removeLast() }
+        guard isValidResolverSuffix(s) else { return nil }
+        return s
+    }
+
+    static func isValidWildcardDomain(_ input: String) -> Bool {
+        extractWildcardSuffix(from: input) != nil
+    }
+
     static func isValidDomain(_ input: String) -> Bool {
         let host = extractHost(from: input)
         guard !host.isEmpty, host.count <= 253 else { return false }
@@ -207,6 +261,9 @@ enum IPValidator {
 
     static func classify(_ input: String) -> TargetKind? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let suffix = extractWildcardSuffix(from: trimmed) {
+            return .wildcardDomain("*.\(suffix)")
+        }
         if let normalized = normalizeTarget(trimmed) {
             return .ipOrCIDR(normalized)
         }

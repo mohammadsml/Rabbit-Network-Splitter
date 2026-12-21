@@ -266,7 +266,7 @@ struct ContentView: View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    TextField("IP, CIDR, or domain (e.g. 192.168.10.0/24 or app.example.com)", text: $manager.newTarget)
+                    TextField("IP, CIDR, domain, or wildcard (e.g. 192.168.10.0/24, app.example.com, *.ir)", text: $manager.newTarget)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.body, design: .monospaced))
                         .onSubmit(submitNewRule)
@@ -382,7 +382,15 @@ struct ContentView: View {
                                     Text(rule.target)
                                         .font(.system(.body, design: .monospaced))
                                         .foregroundStyle(rule.isEnabled ? .primary : .secondary)
-                                    if rule.isDomain {
+                                    if rule.isWildcardDomain {
+                                        Text("Wildcard DNS")
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(isDark ? Color.blue.opacity(0.22) : Color.blue.opacity(0.14))
+                                            .foregroundStyle(isDark ? Color(red: 0.55, green: 0.80, blue: 1.0) : Color.blue)
+                                            .clipShape(Capsule())
+                                    } else if rule.isDomain {
                                         Text("Domain")
                                             .font(.caption2.weight(.medium))
                                             .padding(.horizontal, 5)
@@ -392,7 +400,18 @@ struct ContentView: View {
                                             .clipShape(Capsule())
                                     }
                                 }
-                                if rule.isDomain {
+                                if rule.isWildcardDomain {
+                                    let suffix = rule.wildcardSuffix ?? ""
+                                    if let dns = manager.dnsServer(for: rule.dnsServerID) {
+                                        Text("→ /etc/resolver/\(suffix) (\(dns.ip))")
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                    } else {
+                                        Text("Select a DNS server for /etc/resolver/\(suffix)")
+                                            .font(.system(.caption2, design: .monospaced))
+                                            .foregroundStyle(.orange)
+                                    }
+                                } else if rule.isDomain {
                                     Text(rule.resolvedIPs.isEmpty ? "DNS not resolved yet" : "→ \(rule.resolvedIPs.joined(separator: ", "))")
                                         .font(.system(.caption2, design: .monospaced))
                                         .foregroundStyle(rule.resolvedIPs.isEmpty ? .orange : .secondary)
@@ -406,7 +425,20 @@ struct ContentView: View {
 
                             Spacer()
 
-                            if rule.isDomain {
+                            if rule.isWildcardDomain {
+                                Picker("", selection: Binding(
+                                    get: { rule.dnsServerID },
+                                    set: { manager.setRuleDNS(ruleID: rule.id, dnsID: $0) }
+                                )) {
+                                    Text("Select DNS").tag(UUID?.none)
+                                    ForEach(manager.dnsServers) { server in
+                                        Text(server.name).tag(UUID?.some(server.id))
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 118)
+                                .help("DNS server written to /etc/resolver/\(rule.wildcardSuffix ?? "")")
+                            } else if rule.isDomain {
                                 Picker("", selection: Binding(
                                     get: { rule.dnsServerID },
                                     set: { manager.setRuleDNS(ruleID: rule.id, dnsID: $0) }
@@ -438,16 +470,18 @@ struct ContentView: View {
                                 .help("Re-resolve domain DNS now")
                             }
 
-                            Picker("", selection: Binding(
-                                get: { rule.routeVia },
-                                set: { manager.setRouteVia(ruleID: rule.id, option: $0) }
-                            )) {
-                                ForEach(RouteInterfaceOption.allCases) { option in
-                                    Text(option.label).tag(option)
+                            if !rule.isWildcardDomain {
+                                Picker("", selection: Binding(
+                                    get: { rule.routeVia },
+                                    set: { manager.setRouteVia(ruleID: rule.id, option: $0) }
+                                )) {
+                                    ForEach(RouteInterfaceOption.allCases) { option in
+                                        Text(option.label).tag(option)
+                                    }
                                 }
+                                .pickerStyle(.segmented)
+                                .frame(width: 98)
                             }
-                            .pickerStyle(.segmented)
-                            .frame(width: 98)
 
                             statusBadge(isActive: rule.isActive, desc: rule.actualRouteDesc)
 
