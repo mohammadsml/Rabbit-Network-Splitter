@@ -15,6 +15,10 @@
   <a href="#فارسی">فارسی</a>
 </p>
 
+<p align="center">
+  <img src="screenshots/main-window-dark.png" width="880" alt="Rabbit Network Splitter Screenshot" />
+</p>
+
 ---
 
 <a id="english"></a>
