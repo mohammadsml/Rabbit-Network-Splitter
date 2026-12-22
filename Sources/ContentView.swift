@@ -465,13 +465,19 @@ struct ContentView: View {
 
                             Spacer()
 
-                            Toggle("VPN", isOn: Binding(
-                                get: { rule.useVPN },
-                                set: { manager.setRuleUseVPN(ruleID: rule.id, enabled: $0) }
-                            ))
-                            .toggleStyle(.switch)
-                            .controlSize(.mini)
-                            .font(.caption2)
+                            HStack(spacing: 4) {
+                                Text("VPN")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(rule.useVPN ? .blue : .secondary)
+                                Toggle("", isOn: Binding(
+                                    get: { rule.useVPN },
+                                    set: { manager.setRuleUseVPN(ruleID: rule.id, enabled: $0) }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
+                            }
+                            .fixedSize()
                             .help("ON: route through VPN (disables custom DNS & bypass). OFF: bypass VPN via Wi-Fi/LAN.")
 
                             if rule.isWildcardDomain {
