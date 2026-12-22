@@ -25,6 +25,26 @@ struct DNSServer: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var name: String
     var ip: String
+    var isAuto: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, ip, isAuto
+    }
+
+    init(id: UUID = UUID(), name: String, ip: String, isAuto: Bool = false) {
+        self.id = id
+        self.name = name
+        self.ip = ip
+        self.isAuto = isAuto
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decode(String.self, forKey: .name)
+        ip = try container.decode(String.self, forKey: .ip)
+        isAuto = try container.decodeIfPresent(Bool.self, forKey: .isAuto) ?? false
+    }
 
     var displayLabel: String {
         "\(name) (\(ip))"
@@ -37,6 +57,7 @@ struct NetworkEndpoint: Identifiable, Equatable {
     let serviceName: String
     let device: String
     let gateway: String
+    let dnsIP: String
     let isActive: Bool
 }
 
@@ -45,6 +66,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
     var target: String
     var note: String = ""
     var isEnabled: Bool = true
+    var useVPN: Bool = false
     var routeVia: RouteInterfaceOption = .wifi
     var dnsServerID: UUID? = nil
     var syncHosts: Bool = true
@@ -55,7 +77,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
     var actualRouteDesc: String = ""
 
     enum CodingKeys: String, CodingKey {
-        case id, target, note, isEnabled, routeVia, dnsServerID, syncHosts, resolvedIPs
+        case id, target, note, isEnabled, useVPN, routeVia, dnsServerID, syncHosts, resolvedIPs
     }
 
     init(
@@ -63,6 +85,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
         target: String,
         note: String = "",
         isEnabled: Bool = true,
+        useVPN: Bool = false,
         routeVia: RouteInterfaceOption = .wifi,
         dnsServerID: UUID? = nil,
         syncHosts: Bool = true,
@@ -74,6 +97,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
         self.target = target
         self.note = note
         self.isEnabled = isEnabled
+        self.useVPN = useVPN
         self.routeVia = routeVia
         self.dnsServerID = dnsServerID
         self.syncHosts = syncHosts
@@ -88,6 +112,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
         target = try container.decode(String.self, forKey: .target)
         note = try container.decodeIfPresent(String.self, forKey: .note) ?? ""
         isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        useVPN = try container.decodeIfPresent(Bool.self, forKey: .useVPN) ?? false
         routeVia = try container.decodeIfPresent(RouteInterfaceOption.self, forKey: .routeVia) ?? .wifi
         dnsServerID = try container.decodeIfPresent(UUID.self, forKey: .dnsServerID)
         syncHosts = try container.decodeIfPresent(Bool.self, forKey: .syncHosts) ?? true
@@ -328,10 +353,25 @@ enum IPValidator {
     }
 }
 
+struct BypassProfile: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var name: String
+    var rules: [RouteRule] = []
+    var dnsServers: [DNSServer] = []
+}
+
+struct RabbitBackup: Codable {
+    var version: Int = 1
+    var exportedAt: Date = Date()
+    var activeProfileID: UUID? = nil
+    var profiles: [BypassProfile] = []
+}
+
 final class RuleStore {
     let dirURL: URL
     private let fileURL: URL
     private let dnsFileURL: URL
+    private let profilesFileURL: URL
     let logFileURL: URL
 
     init() {
@@ -340,6 +380,7 @@ final class RuleStore {
         try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
         self.fileURL = dirURL.appendingPathComponent("rules.json")
         self.dnsFileURL = dirURL.appendingPathComponent("dns.json")
+        self.profilesFileURL = dirURL.appendingPathComponent("profiles.json")
         self.logFileURL = dirURL.appendingPathComponent("app.log")
     }
 
@@ -371,6 +412,21 @@ final class RuleStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(servers) else { return }
         try? data.write(to: dnsFileURL, options: .atomic)
+    }
+
+    func loadProfiles() -> RabbitBackup? {
+        guard let data = try? Data(contentsOf: profilesFileURL) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try? decoder.decode(RabbitBackup.self, from: data)
+    }
+
+    func saveProfiles(_ backup: RabbitBackup) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(backup) else { return }
+        try? data.write(to: profilesFileURL, options: .atomic)
     }
 
     func appendLog(_ line: String) {

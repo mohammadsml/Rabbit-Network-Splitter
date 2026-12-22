@@ -13,6 +13,7 @@ SOURCES=(
     Sources/Models.swift
     Sources/AppScanner.swift
     Sources/ScanAppsSheet.swift
+    Sources/ProfilesSheet.swift
     Sources/NetworkManager.swift
     Sources/ContentView.swift
     Sources/WiFiBypassApp.swift

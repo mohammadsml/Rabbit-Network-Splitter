@@ -30,10 +30,14 @@ struct ContentView: View {
             footerBar
         }
         .padding(16)
-        .frame(minWidth: 800, minHeight: 610)
+        .frame(minWidth: 880, minHeight: 610)
         .preferredColorScheme(manager.themeMode.colorScheme)
         .sheet(isPresented: $manager.showScanAppsSheet) {
             ScanAppsSheet(manager: manager, scanner: manager.appScanner)
+                .preferredColorScheme(manager.themeMode.colorScheme)
+        }
+        .sheet(isPresented: $manager.showProfilesSheet) {
+            ProfilesSheet(manager: manager)
                 .preferredColorScheme(manager.themeMode.colorScheme)
         }
         .alert("Reset All Static Routes?", isPresented: $manager.showResetConfirm) {
@@ -98,6 +102,40 @@ struct ContentView: View {
                         .controlSize(.small)
                         .disabled(manager.isBusy)
                     }
+
+                    Menu {
+                        ForEach(manager.profiles) { profile in
+                            Button {
+                                manager.switchProfile(to: profile.id)
+                            } label: {
+                                if profile.id == manager.activeProfileID {
+                                    Label(profile.name, systemImage: "checkmark")
+                                } else {
+                                    Text(profile.name)
+                                }
+                            }
+                        }
+                        Divider()
+                        Button {
+                            manager.showProfilesSheet = true
+                        } label: {
+                            Label("Manage Profiles…", systemImage: "person.2.crop.square.stack")
+                        }
+                        Button {
+                            manager.exportBackup()
+                        } label: {
+                            Label("Export Settings (.json)…", systemImage: "square.and.arrow.up")
+                        }
+                        Button {
+                            manager.importBackup()
+                        } label: {
+                            Label("Import Settings (.json)…", systemImage: "square.and.arrow.down")
+                        }
+                    } label: {
+                        Label(manager.activeProfileName, systemImage: "person.crop.rectangle.stack")
+                    }
+                    .controlSize(.small)
+                    .help("Switch profile, manage profiles, or export/import settings")
 
                     Button {
                         manager.showScanAppsSheet = true
@@ -240,14 +278,16 @@ struct ContentView: View {
                                 Text(server.ip)
                                     .font(.system(.caption2, design: .monospaced))
                                     .foregroundStyle(.secondary)
-                                Button {
-                                    manager.deleteDNS(server)
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                if !server.isAuto {
+                                    Button {
+                                        manager.deleteDNS(server)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -425,6 +465,15 @@ struct ContentView: View {
 
                             Spacer()
 
+                            Toggle("VPN", isOn: Binding(
+                                get: { rule.useVPN },
+                                set: { manager.setRuleUseVPN(ruleID: rule.id, enabled: $0) }
+                            ))
+                            .toggleStyle(.switch)
+                            .controlSize(.mini)
+                            .font(.caption2)
+                            .help("ON: route through VPN (disables custom DNS & bypass). OFF: bypass VPN via Wi-Fi/LAN.")
+
                             if rule.isWildcardDomain {
                                 Picker("", selection: Binding(
                                     get: { rule.dnsServerID },
@@ -436,7 +485,9 @@ struct ContentView: View {
                                     }
                                 }
                                 .labelsHidden()
-                                .frame(width: 118)
+                                .frame(width: 126)
+                                .disabled(rule.useVPN)
+                                .opacity(rule.useVPN ? 0.45 : 1.0)
                                 .help("DNS server written to /etc/resolver/\(rule.wildcardSuffix ?? "")")
                             } else if rule.isDomain {
                                 Picker("", selection: Binding(
@@ -449,7 +500,9 @@ struct ContentView: View {
                                     }
                                 }
                                 .labelsHidden()
-                                .frame(width: 108)
+                                .frame(width: 122)
+                                .disabled(rule.useVPN)
+                                .opacity(rule.useVPN ? 0.45 : 1.0)
                                 .help("Select which DNS resolves this domain")
 
                                 Toggle("hosts", isOn: Binding(
@@ -458,6 +511,8 @@ struct ContentView: View {
                                 ))
                                 .toggleStyle(.checkbox)
                                 .font(.caption2)
+                                .disabled(rule.useVPN)
+                                .opacity(rule.useVPN ? 0.45 : 1.0)
                                 .help("Write resolved IP into /etc/hosts so browsers bypass ExpressVPN DNS")
 
                                 Button {
@@ -467,6 +522,8 @@ struct ContentView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
+                                .disabled(rule.useVPN)
+                                .opacity(rule.useVPN ? 0.35 : 1.0)
                                 .help("Re-resolve domain DNS now")
                             }
 
@@ -481,9 +538,11 @@ struct ContentView: View {
                                 }
                                 .pickerStyle(.segmented)
                                 .frame(width: 98)
+                                .disabled(rule.useVPN)
+                                .opacity(rule.useVPN ? 0.45 : 1.0)
                             }
 
-                            statusBadge(isActive: rule.isActive, desc: rule.actualRouteDesc)
+                            statusBadge(isActive: rule.isActive, desc: rule.actualRouteDesc, useVPN: rule.useVPN)
 
                             Button(role: .destructive) {
                                 manager.deleteRule(rule)
@@ -511,8 +570,8 @@ struct ContentView: View {
         .frame(maxHeight: .infinity)
     }
 
-    private func statusBadge(isActive: Bool, desc: String) -> some View {
-        let color: Color = isActive ? .green : (desc.isEmpty ? .gray : .orange)
+    private func statusBadge(isActive: Bool, desc: String, useVPN: Bool = false) -> some View {
+        let color: Color = useVPN ? .blue : (isActive ? .green : (desc.isEmpty ? .gray : .orange))
         let text = desc.isEmpty ? "Not checked" : desc
         return HStack(spacing: 4) {
             Circle()
@@ -544,6 +603,14 @@ struct ContentView: View {
             .buttonStyle(.borderedProminent)
             .tint(RabbitTheme.accent)
             .disabled(manager.isBusy)
+
+            Toggle("Auto-Apply", isOn: Binding(
+                get: { manager.autoApply },
+                set: { manager.setAutoApply($0) }
+            ))
+            .toggleStyle(.checkbox)
+            .font(.caption)
+            .help("Automatically apply routes & DNS whenever you toggle VPN, Wi-Fi/LAN, DNS, or switch profiles (requires No-Password mode)")
 
             Button {
                 manager.removeRuleRoutes()

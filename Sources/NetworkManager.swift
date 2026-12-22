@@ -22,6 +22,11 @@ final class NetworkManager: ObservableObject {
     @Published var newDNSIP: String = ""
     @Published var showDNSManager: Bool = false
 
+    @Published var profiles: [BypassProfile] = []
+    @Published var activeProfileID: UUID? = nil
+    @Published var showProfilesSheet: Bool = false
+    @Published var newProfileName: String = ""
+
     @Published var rules: [RouteRule] = []
     @Published var staticRouteCount: Int = 0
     @Published var isBusy: Bool = false
@@ -36,7 +41,10 @@ final class NetworkManager: ObservableObject {
     @Published var showResetConfirm: Bool = false
     @Published var showScanAppsSheet: Bool = false
     @Published var hasPasswordlessRoute: Bool = false
+    @Published var autoApply: Bool = false
     @Published var themeMode: AppThemeMode = .light
+
+    private var autoApplyTask: Task<Void, Never>? = nil
 
     // Serverless GitHub update checker
     @Published var isCheckingUpdate: Bool = false
@@ -54,15 +62,60 @@ final class NetworkManager: ObservableObject {
     nonisolated static let hostsEndMarker = "# END WiFiBypass"
 
     init() {
-        rules = store.load()
-        dnsServers = store.loadDNS()
+        if let saved = store.loadProfiles(), !saved.profiles.isEmpty {
+            profiles = saved.profiles
+            let selected = saved.profiles.first(where: { $0.id == saved.activeProfileID }) ?? saved.profiles[0]
+            activeProfileID = selected.id
+            rules = selected.rules
+            dnsServers = selected.dnsServers
+        } else {
+            // Migrate existing rules.json + dns.json into a Default profile
+            let legacyRules = store.load()
+            let legacyDNS = store.loadDNS()
+            let defaultProfile = BypassProfile(name: "Default", rules: legacyRules, dnsServers: legacyDNS)
+            profiles = [defaultProfile]
+            activeProfileID = defaultProfile.id
+            rules = legacyRules
+            dnsServers = legacyDNS
+            syncActiveProfileToStore()
+        }
         if let savedTheme = UserDefaults.standard.string(forKey: "themeMode"),
            let mode = AppThemeMode(rawValue: savedTheme) {
             themeMode = mode
         }
         hasPasswordlessRoute = Self.checkPasswordlessRoute()
+        if UserDefaults.standard.object(forKey: "autoApply") != nil {
+            autoApply = UserDefaults.standard.bool(forKey: "autoApply")
+        } else {
+            autoApply = hasPasswordlessRoute
+        }
         refreshNetworkAndStatus()
         seedDefaultDNSIfNeeded()
+    }
+
+    func setAutoApply(_ enabled: Bool) {
+        autoApply = enabled
+        UserDefaults.standard.set(enabled, forKey: "autoApply")
+        if enabled && !hasPasswordlessRoute {
+            lastError = "Tip: enable No-Password mode in the top bar so Auto-Apply runs silently without prompts."
+        }
+        log("Auto-Apply turned \(enabled ? "ON" : "OFF")")
+    }
+
+    func scheduleAutoApply() {
+        guard autoApply else { return }
+        guard hasPasswordlessRoute else {
+            log("Auto-Apply skipped (enable No-Password mode to apply automatically).")
+            return
+        }
+        autoApplyTask?.cancel()
+        autoApplyTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            if Task.isCancelled { return }
+            if !isBusy && !rules.isEmpty {
+                applyRoutes()
+            }
+        }
     }
 
     func cycleThemeMode() {
@@ -230,12 +283,209 @@ final class NetworkManager: ObservableObject {
         store.appendLog(line)
     }
 
+    var activeProfileName: String {
+        profiles.first(where: { $0.id == activeProfileID })?.name ?? "Default"
+    }
+
+    func syncActiveProfileToStore() {
+        if let idx = profiles.firstIndex(where: { $0.id == activeProfileID }) {
+            profiles[idx].rules = rules
+            profiles[idx].dnsServers = dnsServers
+        }
+        store.saveProfiles(RabbitBackup(version: 1, exportedAt: Date(), activeProfileID: activeProfileID, profiles: profiles))
+    }
+
     func saveRules() {
         store.save(rules)
+        syncActiveProfileToStore()
     }
 
     func saveDNS() {
         store.saveDNS(dnsServers)
+        syncActiveProfileToStore()
+    }
+
+    // MARK: - Profiles & Export/Import
+
+    func switchProfile(to id: UUID) {
+        guard id != activeProfileID,
+              let target = profiles.first(where: { $0.id == id }) else { return }
+        syncActiveProfileToStore()
+        activeProfileID = target.id
+        rules = target.rules
+        dnsServers = target.dnsServers
+        newDNSServerID = dnsServers.first?.id
+        store.save(rules)
+        store.saveDNS(dnsServers)
+        store.saveProfiles(RabbitBackup(version: 1, exportedAt: Date(), activeProfileID: activeProfileID, profiles: profiles))
+        refreshRouteStatuses()
+        log("Switched profile to \"\(target.name)\" (\(rules.count) rule(s), \(dnsServers.count) DNS)")
+        scheduleAutoApply()
+    }
+
+    func createProfile(name: String, copyCurrent: Bool) -> Bool {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            lastError = "Enter a profile name (e.g. Home or Office)."
+            return false
+        }
+        if profiles.contains(where: { $0.name.caseInsensitiveCompare(clean) == .orderedSame }) {
+            lastError = "Profile \"\(clean)\" already exists."
+            return false
+        }
+        lastError = nil
+        syncActiveProfileToStore()
+        let newProfile = BypassProfile(
+            name: clean,
+            rules: copyCurrent ? rules : [],
+            dnsServers: copyCurrent ? dnsServers : dnsServers
+        )
+        profiles.append(newProfile)
+        activeProfileID = newProfile.id
+        rules = newProfile.rules
+        dnsServers = newProfile.dnsServers
+        newDNSServerID = dnsServers.first?.id
+        store.save(rules)
+        store.saveDNS(dnsServers)
+        syncActiveProfileToStore()
+        refreshRouteStatuses()
+        log("Created profile \"\(clean)\"\(copyCurrent ? " (copied current rules)" : "")")
+        return true
+    }
+
+    func duplicateProfile(id: UUID) {
+        guard let source = profiles.first(where: { $0.id == id }) else { return }
+        var candidate = "\(source.name) Copy"
+        var n = 2
+        while profiles.contains(where: { $0.name.caseInsensitiveCompare(candidate) == .orderedSame }) {
+            candidate = "\(source.name) Copy \(n)"
+            n += 1
+        }
+        let dup = BypassProfile(name: candidate, rules: source.rules, dnsServers: source.dnsServers)
+        profiles.append(dup)
+        syncActiveProfileToStore()
+        log("Duplicated profile \"\(source.name)\" -> \"\(candidate)\"")
+    }
+
+    func renameProfile(id: UUID, to newName: String) {
+        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty,
+              let idx = profiles.firstIndex(where: { $0.id == id }) else { return }
+        profiles[idx].name = clean
+        syncActiveProfileToStore()
+        log("Renamed profile to \"\(clean)\"")
+    }
+
+    func deleteProfile(id: UUID) {
+        guard profiles.count > 1 else {
+            lastError = "At least one profile must remain."
+            return
+        }
+        guard let removed = profiles.first(where: { $0.id == id }) else { return }
+        profiles.removeAll { $0.id == id }
+        if activeProfileID == id, let fallback = profiles.first {
+            activeProfileID = fallback.id
+            rules = fallback.rules
+            dnsServers = fallback.dnsServers
+            newDNSServerID = dnsServers.first?.id
+            store.save(rules)
+            store.saveDNS(dnsServers)
+        }
+        syncActiveProfileToStore()
+        refreshRouteStatuses()
+        log("Deleted profile \"\(removed.name)\"")
+    }
+
+    func exportBackup() {
+        syncActiveProfileToStore()
+        let backup = RabbitBackup(
+            version: 1,
+            exportedAt: Date(),
+            activeProfileID: activeProfileID,
+            profiles: profiles
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        guard let data = try? encoder.encode(backup) else {
+            lastError = "Failed to encode backup JSON."
+            return
+        }
+
+        let panel = NSSavePanel()
+        panel.title = "Export Rabbit Network Splitter Settings"
+        panel.nameFieldStringValue = "rabbit-network-splitter-backup.json"
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try data.write(to: url, options: .atomic)
+                lastError = nil
+                log("Exported \(profiles.count) profile(s) to \(url.lastPathComponent)")
+            } catch {
+                lastError = "Export failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func importBackup() {
+        let panel = NSOpenPanel()
+        panel.title = "Import Rabbit Network Splitter Settings"
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try Data(contentsOf: url)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let backup = try decoder.decode(RabbitBackup.self, from: data)
+            guard !backup.profiles.isEmpty else {
+                lastError = "Backup file contains no profiles."
+                return
+            }
+
+            syncActiveProfileToStore()
+            var importedCount = 0
+            var switchedID: UUID? = nil
+
+            for incoming in backup.profiles {
+                if let existingIdx = profiles.firstIndex(where: { $0.id == incoming.id }) {
+                    profiles[existingIdx] = incoming
+                } else {
+                    var copy = incoming
+                    if profiles.contains(where: { $0.name.caseInsensitiveCompare(copy.name) == .orderedSame }) {
+                        copy.name = "\(copy.name) (Imported)"
+                    }
+                    profiles.append(copy)
+                    if backup.activeProfileID == incoming.id {
+                        switchedID = copy.id
+                    }
+                }
+                if backup.activeProfileID == incoming.id && switchedID == nil {
+                    switchedID = incoming.id
+                }
+                importedCount += 1
+            }
+
+            if let targetID = switchedID ?? profiles.first?.id,
+               let target = profiles.first(where: { $0.id == targetID }) {
+                activeProfileID = target.id
+                rules = target.rules
+                dnsServers = target.dnsServers
+                newDNSServerID = dnsServers.first?.id
+                store.save(rules)
+                store.saveDNS(dnsServers)
+            }
+
+            syncActiveProfileToStore()
+            refreshRouteStatuses()
+            lastError = nil
+            log("Imported \(importedCount) profile(s) from \(url.lastPathComponent)")
+        } catch {
+            lastError = "Import failed: \(error.localizedDescription)"
+        }
     }
 
     // MARK: - DNS CRUD
@@ -340,6 +590,16 @@ final class NetworkManager: ObservableObject {
         saveRules()
         log("Updated \(rules[idx].target) target to \(option.label)")
         refreshRouteStatuses()
+        scheduleAutoApply()
+    }
+
+    func setRuleUseVPN(ruleID: UUID, enabled: Bool) {
+        guard let idx = rules.firstIndex(where: { $0.id == ruleID }) else { return }
+        rules[idx].useVPN = enabled
+        saveRules()
+        log("Updated \(rules[idx].target) mode to \(enabled ? "Use VPN" : "Bypass VPN")")
+        refreshRouteStatuses()
+        scheduleAutoApply()
     }
 
     func setRuleDNS(ruleID: UUID, dnsID: UUID?) {
@@ -350,8 +610,10 @@ final class NetworkManager: ObservableObject {
         log("Updated \(rules[idx].target) DNS to \(dnsLabel)")
         if rules[idx].isWildcardDomain {
             refreshRouteStatuses()
+            scheduleAutoApply()
         } else {
             resolveDomainRule(id: ruleID)
+            scheduleAutoApply()
         }
     }
 
@@ -360,6 +622,7 @@ final class NetworkManager: ObservableObject {
         rules[idx].syncHosts = enabled
         saveRules()
         log("Updated \(rules[idx].target) /etc/hosts sync to \(enabled ? "ON" : "OFF")")
+        scheduleAutoApply()
     }
 
     func resolveDomainRule(id: UUID) {
@@ -396,9 +659,39 @@ final class NetworkManager: ObservableObject {
         guard let idx = rules.firstIndex(where: { $0.id == rule.id }) else { return }
         rules[idx].isEnabled.toggle()
         saveRules()
+        scheduleAutoApply()
     }
 
     // MARK: - Network & Route Inspection
+
+    private static let autoWiFiDNSID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    private static let autoLANDNSID = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+
+    private func syncAutoInterfaceDNS() {
+        var changed = false
+        let pairs: [(UUID, String, String)] = [
+            (Self.autoWiFiDNSID, "Wi-Fi DNS (auto)", wifiEndpoint?.dnsIP ?? ""),
+            (Self.autoLANDNSID, "LAN DNS (auto)", lanEndpoint?.dnsIP ?? "")
+        ]
+        for (id, name, ip) in pairs {
+            guard IPValidator.isValidIPv4(ip) else { continue }
+            if let idx = dnsServers.firstIndex(where: { $0.id == id }) {
+                if dnsServers[idx].ip != ip || dnsServers[idx].name != name || !dnsServers[idx].isAuto {
+                    dnsServers[idx].ip = ip
+                    dnsServers[idx].name = name
+                    dnsServers[idx].isAuto = true
+                    changed = true
+                }
+            } else {
+                dnsServers.insert(DNSServer(id: id, name: name, ip: ip, isAuto: true), at: 0)
+                changed = true
+            }
+        }
+        if changed {
+            saveDNS()
+            log("Synced auto DNS: Wi-Fi=\(wifiEndpoint?.dnsIP ?? "none"), LAN=\(lanEndpoint?.dnsIP ?? "none")")
+        }
+    }
 
     func refreshNetworkAndStatus() {
         hasPasswordlessRoute = Self.checkPasswordlessRoute()
@@ -407,12 +700,13 @@ final class NetworkManager: ObservableObject {
         lanEndpoint = detected.lan
 
         if let w = wifiEndpoint {
-            log("Wi-Fi: \(w.device) -> GW \(w.gateway.isEmpty ? "none" : w.gateway)")
+            log("Wi-Fi: \(w.device) -> GW \(w.gateway.isEmpty ? "none" : w.gateway), DNS \(w.dnsIP.isEmpty ? "none" : w.dnsIP)")
         }
         if let l = lanEndpoint {
-            log("LAN: \(l.device) -> GW \(l.gateway.isEmpty ? "none" : l.gateway)")
+            log("LAN: \(l.device) -> GW \(l.gateway.isEmpty ? "none" : l.gateway), DNS \(l.dnsIP.isEmpty ? "none" : l.dnsIP)")
         }
 
+        syncAutoInterfaceDNS()
         refreshRouteStatuses()
     }
 
@@ -427,6 +721,23 @@ final class NetworkManager: ObservableObject {
 
         for i in rules.indices {
             let rule = rules[i]
+            if rule.useVPN {
+                if let probe = rule.probeIPs.first {
+                    let actual = Self.inspectRoute(for: probe)
+                    let iface = actual.interface ?? ""
+                    if iface.hasPrefix("utun") {
+                        rules[i].isActive = true
+                        rules[i].actualRouteDesc = "VPN (\(iface))"
+                    } else {
+                        rules[i].isActive = false
+                        rules[i].actualRouteDesc = "Via VPN"
+                    }
+                } else {
+                    rules[i].isActive = true
+                    rules[i].actualRouteDesc = "Via VPN"
+                }
+                continue
+            }
             if rule.isWildcardDomain {
                 guard let suffix = rule.wildcardSuffix,
                       let dnsIP = dnsServer(for: rule.dnsServerID)?.ip,
@@ -497,6 +808,16 @@ final class NetworkManager: ObservableObject {
         let lanGW = activeGateway(for: .lan)
 
         for rule in snapshot where rule.isEnabled && !rule.isWildcardDomain {
+            if rule.useVPN {
+                for arg in rule.routeArgs {
+                    if seenArgs.contains(arg) { continue }
+                    seenArgs.insert(arg)
+                    let parts = arg.split(separator: " ").map(String.init)
+                    guard parts.count == 2 else { continue }
+                    commands.append(["-n", "delete", parts[0], parts[1]])
+                }
+                continue
+            }
             let gw = rule.routeVia == .wifi ? wifiGW : lanGW
             guard IPValidator.isValidIPv4(gw) else {
                 errors.append("\(rule.target): missing valid \(rule.routeVia.label) gateway IP.")
@@ -541,7 +862,7 @@ final class NetworkManager: ObservableObject {
 
     func buildDesiredHostsEntries(rules snapshot: [RouteRule]) -> [String] {
         var entries: [String] = []
-        for rule in snapshot where rule.isEnabled && rule.isDomain && rule.syncHosts {
+        for rule in snapshot where rule.isEnabled && !rule.useVPN && rule.isDomain && rule.syncHosts {
             guard let ip = rule.resolvedIPs.first(where: { IPValidator.isValidIPv4($0) }),
                   IPValidator.isValidDomain(rule.target) else { continue }
             entries.append("\(ip) \(rule.target)")
@@ -552,7 +873,7 @@ final class NetworkManager: ObservableObject {
     func buildDesiredResolvers(rules snapshot: [RouteRule]) -> [(domain: String, dnsIP: String)] {
         var list: [(domain: String, dnsIP: String)] = []
         var seen = Set<String>()
-        for rule in snapshot where rule.isEnabled {
+        for rule in snapshot where rule.isEnabled && !rule.useVPN {
             if rule.isWildcardDomain {
                 guard let suffix = rule.wildcardSuffix,
                       let dnsIP = dnsServer(for: rule.dnsServerID)?.ip,
@@ -573,6 +894,8 @@ final class NetworkManager: ObservableObject {
         return list
     }
 
+    nonisolated static let dnsSyncHelperPath = "/usr/local/bin/rabbit-dns-sync"
+
     func enablePasswordlessMode() {
         lastError = nil
         let user = NSUserName()
@@ -582,25 +905,76 @@ final class NetworkManager: ObservableObject {
             return
         }
 
-        let ruleLine = "\(user) ALL=(ALL) NOPASSWD: /sbin/route"
-        let setupCmd = "umask 0277 && printf '%s\\n' '\(ruleLine)' > /etc/sudoers.d/wifibypass.tmp && /usr/sbin/visudo -cf /etc/sudoers.d/wifibypass.tmp && mv /etc/sudoers.d/wifibypass.tmp /etc/sudoers.d/wifibypass && chmod 0440 /etc/sudoers.d/wifibypass"
+        let helperScript = """
+        #!/bin/sh
+        set -e
+        STAGE="$1"
+        [ -d "$STAGE" ] || exit 1
+
+        if [ -f "$STAGE/hosts" ]; then
+          /bin/cp "$STAGE/hosts" /etc/hosts
+          /bin/chmod 644 /etc/hosts
+        fi
+
+        if [ -d "$STAGE/resolvers" ]; then
+          /bin/mkdir -p /etc/resolver
+          /bin/chmod 755 /etc/resolver
+          for f in /etc/resolver/*; do
+            [ -f "$f" ] || continue
+            if /usr/bin/grep -q "# Managed by WiFiBypass" "$f" 2>/dev/null; then
+              /bin/rm -f "$f"
+            fi
+          done
+          for f in "$STAGE/resolvers"/*; do
+            [ -f "$f" ] || continue
+            NAME=$(/usr/bin/basename "$f")
+            case "$NAME" in
+              *[!a-z0-9.-]*|.*|*..*|*.) continue ;;
+            esac
+            /bin/cp "$f" "/etc/resolver/$NAME"
+            /bin/chmod 644 "/etc/resolver/$NAME"
+          done
+        fi
+
+        /usr/bin/dscacheutil -flushcache >/dev/null 2>&1 || true
+        /usr/bin/killall -HUP mDNSResponder >/dev/null 2>&1 || true
+        """
+
+        let tempHelper = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rabbit-dns-sync-\(UUID().uuidString).sh")
+        do {
+            try helperScript.write(to: tempHelper, atomically: true, encoding: .utf8)
+        } catch {
+            lastError = error.localizedDescription
+            return
+        }
+
+        let safeTempHelper = tempHelper.path.replacingOccurrences(of: "'", with: "'\\''")
+        let ruleLine = "\(user) ALL=(ALL) NOPASSWD: /sbin/route, \(Self.dnsSyncHelperPath)"
+        let setupCmd = [
+            "/bin/mkdir -p /usr/local/bin",
+            "/bin/cp '\(safeTempHelper)' '\(Self.dnsSyncHelperPath)'",
+            "/usr/sbin/chown root:wheel '\(Self.dnsSyncHelperPath)'",
+            "/bin/chmod 0755 '\(Self.dnsSyncHelperPath)'",
+            "umask 0277 && printf '%s\\n' '\(ruleLine)' > /etc/sudoers.d/wifibypass.tmp && /usr/sbin/visudo -cf /etc/sudoers.d/wifibypass.tmp && /bin/mv /etc/sudoers.d/wifibypass.tmp /etc/sudoers.d/wifibypass && /bin/chmod 0440 /etc/sudoers.d/wifibypass"
+        ].joined(separator: " && ")
 
         isBusy = true
-        log("Enabling passwordless mode for /sbin/route (user: \(user))...")
+        log("Enabling full No-Password mode (route + DNS/hosts helper) for user \(user)...")
 
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                Self.runWithAdminPrivileges(setupCmd)
+                defer { try? FileManager.default.removeItem(at: tempHelper) }
+                return Self.runWithAdminPrivileges(setupCmd)
             }.value
 
             isBusy = false
             switch result {
             case .success:
                 hasPasswordlessRoute = Self.checkPasswordlessRoute()
-                log(hasPasswordlessRoute ? "Passwordless mode enabled!" : "Sudoers file created.")
+                log(hasPasswordlessRoute ? "Full No-Password mode enabled! No more password prompts." : "Setup completed.")
             case .failure(let error):
                 lastError = error.localizedDescription
-                log("Error enabling passwordless mode: \(error.localizedDescription)")
+                log("Error enabling No-Password mode: \(error.localizedDescription)")
             }
         }
     }
@@ -613,7 +987,7 @@ final class NetworkManager: ObservableObject {
         }
 
         isBusy = true
-        let enabledDomains = rules.filter { $0.isEnabled && $0.isDomain }.map { rule -> (UUID, String, String?, String) in
+        let enabledDomains = rules.filter { $0.isEnabled && !$0.useVPN && $0.isDomain }.map { rule -> (UUID, String, String?, String) in
             let server = dnsServer(for: rule.dnsServerID)
             return (rule.id, rule.target, server?.ip, server?.displayLabel ?? "System DNS")
         }
@@ -898,6 +1272,47 @@ final class NetworkManager: ObservableObject {
             return .success("")
         }
 
+        // Fast, silent path: use the root-owned helper via passwordless sudo if enabled
+        if checkPasswordlessDNSSync() {
+            let stageDir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rabbit-stage-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: stageDir) }
+            do {
+                try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+                if hostsChanged {
+                    try desiredHosts.write(to: stageDir.appendingPathComponent("hosts"), atomically: true, encoding: .utf8)
+                }
+                if resolversChanged {
+                    let resDir = stageDir.appendingPathComponent("resolvers", isDirectory: true)
+                    try FileManager.default.createDirectory(at: resDir, withIntermediateDirectories: true)
+                    for (domain, content) in desiredResolvers {
+                        guard IPValidator.isValidResolverSuffix(domain) else { continue }
+                        try content.write(to: resDir.appendingPathComponent(domain), atomically: true, encoding: .utf8)
+                    }
+                }
+            } catch {
+                return .failure(error as NSError)
+            }
+
+            let (status, out): (Int32, String)
+            if geteuid() == 0 {
+                (status, out) = runProcess(dnsSyncHelperPath, arguments: [stageDir.path])
+            } else {
+                (status, out) = runProcess("/usr/bin/sudo", arguments: ["-n", dnsSyncHelperPath, stageDir.path])
+            }
+            if status == 0 {
+                if entries.isEmpty && desiredResolvers.isEmpty {
+                    return .success("Cleaned WiFiBypass entries from /etc/hosts & /etc/resolver and flushed DNS.")
+                }
+                return .success("Updated /etc/hosts (\(entries.count)) & /etc/resolver (\(desiredResolvers.count)) and flushed DNS.")
+            } else {
+                return .failure(NSError(domain: "WiFiBypass", code: Int(status), userInfo: [
+                    NSLocalizedDescriptionKey: out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ? "DNS sync helper failed (exit \(status))"
+                        : out.trimmingCharacters(in: .whitespacesAndNewlines)
+                ]))
+            }
+        }
+
         var shellSteps: [String] = []
         var tempFiles: [URL] = []
         defer {
@@ -920,12 +1335,10 @@ final class NetworkManager: ObservableObject {
 
         if resolversChanged {
             shellSteps.append("/bin/mkdir -p /etc/resolver && /bin/chmod 755 /etc/resolver")
-            // Remove stale managed resolver files
             for (domain, _) in existingManaged where desiredResolvers[domain] == nil {
                 guard IPValidator.isValidResolverSuffix(domain) else { continue }
                 shellSteps.append("/bin/rm -f '/etc/resolver/\(domain)'")
             }
-            // Write new/updated managed resolver files
             for (domain, content) in desiredResolvers where existingManaged[domain] != content {
                 guard IPValidator.isValidResolverSuffix(domain) else { continue }
                 let tempURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("wifibypass-res-\(UUID().uuidString).tmp")
@@ -1019,15 +1432,39 @@ final class NetworkManager: ObservableObject {
             let lower = portName.lowercased()
             if lower == "wi-fi" || lower == "airport" {
                 let gw = detectGateway(for: device, table: table) ?? ""
-                wifi = NetworkEndpoint(kind: .wifi, serviceName: portName, device: device, gateway: gw, isActive: !gw.isEmpty)
+                let dns = detectDHCPDNS(for: device, fallbackGateway: gw)
+                wifi = NetworkEndpoint(kind: .wifi, serviceName: portName, device: device, gateway: gw, dnsIP: dns, isActive: !gw.isEmpty)
             } else if lower.contains("ethernet") || lower.contains("lan") {
                 let gw = detectGateway(for: device, table: table) ?? ""
-                lanCandidates.append(NetworkEndpoint(kind: .lan, serviceName: portName, device: device, gateway: gw, isActive: !gw.isEmpty))
+                let dns = detectDHCPDNS(for: device, fallbackGateway: gw)
+                lanCandidates.append(NetworkEndpoint(kind: .lan, serviceName: portName, device: device, gateway: gw, dnsIP: dns, isActive: !gw.isEmpty))
             }
         }
 
         let lan = lanCandidates.first(where: { $0.isActive }) ?? lanCandidates.first
         return (wifi, lan)
+    }
+
+    nonisolated private static func detectDHCPDNS(for interface: String, fallbackGateway: String) -> String {
+        let (status, output) = runProcess("/usr/sbin/ipconfig", arguments: ["getpacket", interface])
+        if status == 0 {
+            for line in output.components(separatedBy: "\n") {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("domain_name_server") {
+                    // Format: domain_name_server (ip_mult): {192.168.1.1, 8.8.8.8}
+                    if let open = trimmed.firstIndex(of: "{"),
+                       let close = trimmed.firstIndex(of: "}"),
+                       open < close {
+                        let inner = String(trimmed[trimmed.index(after: open)..<close])
+                        let candidates = inner.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+                        if let firstValid = candidates.first(where: { IPValidator.isValidIPv4($0) }) {
+                            return firstValid
+                        }
+                    }
+                }
+            }
+        }
+        return IPValidator.isValidIPv4(fallbackGateway) ? fallbackGateway : ""
     }
 
     nonisolated private static func detectGateway(for interface: String, table: [RouteEntry]) -> String? {
@@ -1087,12 +1524,19 @@ final class NetworkManager: ObservableObject {
         return (gw, iface)
     }
 
+    nonisolated private static func checkPasswordlessDNSSync() -> Bool {
+        guard FileManager.default.isExecutableFile(atPath: dnsSyncHelperPath) else { return false }
+        if geteuid() == 0 { return true }
+        let (status, _) = runProcess("/usr/bin/sudo", arguments: ["-n", "-l", dnsSyncHelperPath])
+        return status == 0
+    }
+
     nonisolated private static func checkPasswordlessRoute() -> Bool {
         if geteuid() == 0 {
             return true
         }
         let (status, _) = runProcess("/usr/bin/sudo", arguments: ["-n", "-l", "/sbin/route"])
-        return status == 0
+        return status == 0 && checkPasswordlessDNSSync()
     }
 
     nonisolated private static func executeRouteCommands(_ commands: [[String]]) -> Result<String, NSError> {
