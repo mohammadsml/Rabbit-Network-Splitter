@@ -2,9 +2,15 @@ name: Linux Check
 
 on:
   push:
-    branches: [linux]
+    branches: [linux, main]
+    paths:
+      - "linux/**"
+      - ".github/workflows/linux-check.yml"
   pull_request:
-    branches: [linux]
+    branches: [linux, main]
+    paths:
+      - "linux/**"
+      - ".github/workflows/linux-check.yml"
 
 jobs:
   verify:
