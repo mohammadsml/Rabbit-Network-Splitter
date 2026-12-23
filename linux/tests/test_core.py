@@ -148,5 +148,42 @@ class TestBackupSchemaRoundTrip(unittest.TestCase):
             self.assertEqual(loaded.profiles[0].name, "Office")
 
 
+class TestLeakCheckAndTraffic(unittest.TestCase):
+    def test_format_rate(self) -> None:
+        from rabbit_linux.leak_check import format_rate
+
+        self.assertEqual(format_rate(0), "0 bytes/s")
+        self.assertEqual(format_rate(976), "976 bytes/s")
+        self.assertEqual(format_rate(3072), "3 KB/s")
+        self.assertEqual(format_rate(2 * 1024 * 1024), "2.00 MB/s")
+
+    def test_parse_stun_xor_mapped_address(self) -> None:
+        import struct
+        from rabbit_linux.leak_check import STUN_MAGIC_COOKIE, parse_stun_binding_response
+
+        # Encode 203.0.113.42:54321 as XOR-MAPPED-ADDRESS (0x0020)
+        xport = 54321 ^ ((STUN_MAGIC_COOKIE >> 16) & 0xFFFF)
+        xip = bytes(
+            b ^ ((STUN_MAGIC_COOKIE >> shift) & 0xFF)
+            for b, shift in zip((203, 0, 113, 42), (24, 16, 8, 0))
+        )
+        attr = struct.pack("!HHHH", 0x0020, 8, 0x0001, xport) + xip
+        header = struct.pack("!HHI", 0x0101, len(attr), STUN_MAGIC_COOKIE) + (b"\x01" * 12)
+        self.assertEqual(parse_stun_binding_response(header + attr), ("203.0.113.42", 54321))
+
+    def test_parse_proc_net_dev(self) -> None:
+        from rabbit_linux.leak_check import parse_proc_net_dev
+
+        sample = (
+            "Inter-|   Receive                                                |  Transmit\n"
+            " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+            "    lo: 1000 10 0 0 0 0 0 0 1000 10 0 0 0 0 0 0\n"
+            "  wlan0: 50000 50 0 0 0 0 0 0 12000 20 0 0 0 0 0 0\n"
+        )
+        parsed = parse_proc_net_dev(sample)
+        self.assertNotIn("lo", parsed)
+        self.assertEqual(parsed["wlan0"], (50000, 12000))
+
+
 if __name__ == "__main__":
     unittest.main()

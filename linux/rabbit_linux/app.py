@@ -48,6 +48,7 @@ from PySide6.QtWidgets import (
 
 from . import APP_NAME, REPO_SLUG, __version__
 from .geoip import GeoIPManager
+from .leak_ui import LeakCheckDialog, TrayPopover
 from .models import (
     AUTO_LAN_DNS_ID,
     AUTO_WIFI_DNS_ID,
@@ -599,6 +600,8 @@ class MainWindow(QMainWindow):
         manage_prof_btn.clicked.connect(self.open_profiles_dialog)
         geo_btn = QPushButton("GeoIP")
         geo_btn.clicked.connect(self.open_geoip_dialog)
+        leak_btn = QPushButton("Leak Check")
+        leak_btn.clicked.connect(self.open_leak_check_dialog)
         scan_btn = QPushButton("Scan Apps")
         scan_btn.clicked.connect(self.open_scan_dialog)
         self.dns_toggle_btn = QPushButton("DNS List")
@@ -609,7 +612,7 @@ class MainWindow(QMainWindow):
         ref_btn = QPushButton("Refresh")
         ref_btn.clicked.connect(self.refresh_network)
 
-        for w in [self.nopass_btn, self.profile_combo, manage_prof_btn, geo_btn, scan_btn, self.dns_toggle_btn, theme_btn, ref_btn]:
+        for w in [self.nopass_btn, self.profile_combo, manage_prof_btn, geo_btn, leak_btn, scan_btn, self.dns_toggle_btn, theme_btn, ref_btn]:
             top.addWidget(w)
         hl.addLayout(top)
 
@@ -770,8 +773,17 @@ class MainWindow(QMainWindow):
             return
         self.tray = QSystemTrayIcon(self.app_icon, self)
         self.tray.setToolTip(APP_NAME)
+        self.tray_popover = TrayPopover(
+            get_profile_name=lambda: next((p.name for p in self.profiles if p.id == self.active_profile_id), "Default"),
+            get_routes_count=lambda: sum(1 for r in self.rules if r.is_enabled),
+            on_open_main=self._show_window,
+            on_open_leak_check=self.open_leak_check_dialog,
+            on_refresh=self.refresh_network,
+        )
         menu = QMenu()
         menu.addAction(f"Open {APP_NAME}", self._show_window)
+        menu.addAction("IP & Speed Popover", self.tray_popover.show_near_cursor)
+        menu.addAction("Leak Check & Lookup", self.open_leak_check_dialog)
         menu.addSeparator()
         menu.addAction("Apply Routes", self.apply_routes)
         menu.addAction("Remove Rules", self.remove_rules)
@@ -781,8 +793,20 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addAction("Quit", QApplication.instance().quit)
         self.tray.setContextMenu(menu)
-        self.tray.activated.connect(lambda reason: self._show_window() if reason == QSystemTrayIcon.Trigger else None)
+        self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
+
+    def _on_tray_activated(self, reason) -> None:
+        if reason == QSystemTrayIcon.Trigger:
+            if self.tray_popover.isVisible():
+                self.tray_popover.hide()
+            else:
+                self.tray_popover.show_near_cursor()
+        elif reason == QSystemTrayIcon.DoubleClick:
+            self._show_window()
+
+    def open_leak_check_dialog(self) -> None:
+        LeakCheckDialog(self).exec()
 
     def _show_window(self) -> None:
         self.show()
