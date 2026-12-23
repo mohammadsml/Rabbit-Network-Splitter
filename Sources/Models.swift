@@ -353,11 +353,108 @@ enum IPValidator {
     }
 }
 
+struct GeoCountryPreset: Identifiable, Hashable {
+    var id: String { code }
+    let code: String
+    let name: String
+    let flag: String
+
+    static let popular: [GeoCountryPreset] = [
+        GeoCountryPreset(code: "ir", name: "Iran", flag: "🇮🇷"),
+        GeoCountryPreset(code: "cn", name: "China", flag: "🇨🇳"),
+        GeoCountryPreset(code: "ru", name: "Russia", flag: "🇷🇺"),
+        GeoCountryPreset(code: "tr", name: "Turkey", flag: "🇹🇷"),
+        GeoCountryPreset(code: "ae", name: "UAE", flag: "🇦🇪"),
+        GeoCountryPreset(code: "de", name: "Germany", flag: "🇩🇪"),
+        GeoCountryPreset(code: "gb", name: "United Kingdom", flag: "🇬🇧"),
+        GeoCountryPreset(code: "us", name: "United States", flag: "🇺🇸")
+    ]
+}
+
+struct GeoBypassRule: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var countryCode: String
+    var name: String
+    var isEnabled: Bool = true
+    var routeVia: RouteInterfaceOption = .wifi
+    var cidrCount: Int = 0
+    var lastUpdated: Date? = nil
+    var isActive: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id, countryCode, name, isEnabled, routeVia, cidrCount, lastUpdated
+    }
+
+    init(
+        id: UUID = UUID(),
+        countryCode: String,
+        name: String,
+        isEnabled: Bool = true,
+        routeVia: RouteInterfaceOption = .wifi,
+        cidrCount: Int = 0,
+        lastUpdated: Date? = nil,
+        isActive: Bool = false
+    ) {
+        self.id = id
+        self.countryCode = countryCode.lowercased()
+        self.name = name
+        self.isEnabled = isEnabled
+        self.routeVia = routeVia
+        self.cidrCount = cidrCount
+        self.lastUpdated = lastUpdated
+        self.isActive = isActive
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        countryCode = (try c.decode(String.self, forKey: .countryCode)).lowercased()
+        name = try c.decode(String.self, forKey: .name)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        routeVia = try c.decodeIfPresent(RouteInterfaceOption.self, forKey: .routeVia) ?? .wifi
+        cidrCount = try c.decodeIfPresent(Int.self, forKey: .cidrCount) ?? 0
+        lastUpdated = try c.decodeIfPresent(Date.self, forKey: .lastUpdated)
+        isActive = false
+    }
+
+    var flag: String {
+        if let preset = GeoCountryPreset.popular.first(where: { $0.code == countryCode }) {
+            return preset.flag
+        }
+        let upper = countryCode.uppercased()
+        guard upper.count == 2, upper.unicodeScalars.allSatisfy({ ("A"..."Z").contains($0) }) else { return "🌐" }
+        let scalars = upper.unicodeScalars.compactMap { UnicodeScalar(127_397 + $0.value) }
+        return String(String.UnicodeScalarView(scalars))
+    }
+}
+
 struct BypassProfile: Identifiable, Codable, Equatable {
     var id: UUID = UUID()
     var name: String
     var rules: [RouteRule] = []
     var dnsServers: [DNSServer] = []
+    var geoRules: [GeoBypassRule] = []
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, rules, dnsServers, geoRules
+    }
+
+    init(id: UUID = UUID(), name: String, rules: [RouteRule] = [], dnsServers: [DNSServer] = [], geoRules: [GeoBypassRule] = []) {
+        self.id = id
+        self.name = name
+        self.rules = rules
+        self.dnsServers = dnsServers
+        self.geoRules = geoRules
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        rules = try c.decodeIfPresent([RouteRule].self, forKey: .rules) ?? []
+        dnsServers = try c.decodeIfPresent([DNSServer].self, forKey: .dnsServers) ?? []
+        geoRules = try c.decodeIfPresent([GeoBypassRule].self, forKey: .geoRules) ?? []
+    }
 }
 
 struct RabbitBackup: Codable {

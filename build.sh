@@ -11,6 +11,8 @@ MIN_MACOS="13.0"
 
 SOURCES=(
     Sources/Models.swift
+    Sources/GeoIPManager.swift
+    Sources/GeoIPSheet.swift
     Sources/AppScanner.swift
     Sources/ScanAppsSheet.swift
     Sources/ProfilesSheet.swift

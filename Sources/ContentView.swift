@@ -40,6 +40,10 @@ struct ContentView: View {
             ProfilesSheet(manager: manager)
                 .preferredColorScheme(manager.themeMode.colorScheme)
         }
+        .sheet(isPresented: $manager.showGeoIPSheet) {
+            GeoIPSheet(manager: manager)
+                .preferredColorScheme(manager.themeMode.colorScheme)
+        }
         .alert("Reset All Static Routes?", isPresented: $manager.showResetConfirm) {
             Button("Cancel", role: .cancel) {}
             Button("Reset \(manager.staticRouteCount) Route(s)", role: .destructive) {
@@ -136,6 +140,14 @@ struct ContentView: View {
                     }
                     .controlSize(.small)
                     .help("Switch profile, manage profiles, or export/import settings")
+
+                    Button {
+                        manager.showGeoIPSheet = true
+                    } label: {
+                        Label(manager.geoRules.isEmpty ? "GeoIP" : "GeoIP (\(manager.geoRules.count))", systemImage: "globe")
+                    }
+                    .controlSize(.small)
+                    .help("Bypass all IP ranges of selected countries (Iran, China, Russia, etc.)")
 
                     Button {
                         manager.showScanAppsSheet = true
@@ -443,7 +455,7 @@ struct ContentView: View {
                                 if rule.isWildcardDomain {
                                     let suffix = rule.wildcardSuffix ?? ""
                                     if let dns = manager.dnsServer(for: rule.dnsServerID) {
-                                        Text("→ /etc/resolver/\(suffix) (\(dns.ip))")
+                                        Text("→ /etc/resolver/\(suffix) (\(dns.ip)) • DNS only (use GeoIP to bypass traffic)")
                                             .font(.system(.caption2, design: .monospaced))
                                             .foregroundStyle(.secondary)
                                     } else {

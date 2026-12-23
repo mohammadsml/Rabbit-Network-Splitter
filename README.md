@@ -35,7 +35,8 @@
 - **Profiles &amp; JSON Backup (`Export / Import`)**: Keep separate rule &amp; DNS sets for **Home**, **Office**, or **Travel**. Export all profiles to a single `.json` file and import them seamlessly onto another Mac.
 - **Auto-Detected Network DNS + Custom DNS List**: Automatically reads the active DHCP DNS server for **Wi-Fi** and **LAN** (`Wi-Fi DNS (auto)` / `LAN DNS (auto)`) using `ipconfig getpacket`, plus a reusable list of custom named DNS servers (defaults to `Google DNS 8.8.8.8` on fresh install).
 - **Split-DNS Override (`/etc/resolver/` + `/etc/hosts`)**: Solves split-horizon DNS conflicts caused by full-tunnel VPNs. Assign any saved DNS per domain (or wildcard like `*.ir`) and let the app manage `/etc/resolver/<suffix>` and `/etc/hosts` cleanly with automatic `mDNSResponder` flushing.
-- **Wildcard DNS (`*.ir`, `*.example.com`)**: Route all DNS lookups matching a TLD or domain suffix through your selected DNS server via `/etc/resolver/<suffix>` with live `DNS Active` verification.
+- **GeoIP Country Bypass (`Iran`, `China`, `Russia`, `Turkey`, `UAE`, `Germany`, `UK`, `US`, + custom ISO)**: Download and cache aggregated IPv4 CIDR zones (`ipdeny.com`) and route entire countries directly over **Wi-Fi** or **LAN** in one click (saved per profile).
+- **Wildcard DNS (`*.ir`, `*.example.com`)**: Route all DNS lookups matching a TLD or domain suffix through your selected DNS server via `/etc/resolver/<suffix>` with live `DNS Active` verification (pair with **GeoIP** to bypass the actual traffic too).
 - **Scan Running Apps &amp; Import IPs**: Built-in two-column scanner powered by `lsof -i4` showing running macOS apps with their real icons, active remote IPv4 endpoints, reverse DNS hints, and live route badges (`VPN` vs `Wi-Fi / LAN`). Import selected IPs in one click.
 - **Full No-Password Mode (One-Time Setup)**: Installs a minimal root-owned helper (`/usr/local/bin/rabbit-dns-sync`) and a scoped `/etc/sudoers.d/wifibypass` rule (validated with `visudo -cf`) strictly for `/sbin/route` and DNS/hosts sync — eliminating repeated macOS password prompts.
 - **Auto-Apply**: Optional debounced auto-apply toggle that immediately updates routes, `/etc/hosts`, and `/etc/resolver/` whenever you toggle **VPN**, **Wi-Fi/LAN**, **DNS**, or switch profiles.
@@ -50,7 +51,7 @@ Because the app is not notarized with a paid Apple Developer account, macOS Gate
 
 #### Option 1: Download from Releases (`.dmg` or `.zip`)
 
-1. Download **`Rabbit-Network-Splitter-v1.6.1-macOS.dmg`** (recommended) or `.zip` from the [Releases](https://github.com/mohammadsml/Rabbit-Network-Splitter/releases/latest) page.
+1. Download **`Rabbit-Network-Splitter-v1.7.0-macOS.dmg`** (recommended) or `.zip` from the [Releases](https://github.com/mohammadsml/Rabbit-Network-Splitter/releases/latest) page.
 2. Open the `.dmg` (or unzip the `.zip`) and drag **`Rabbit Network Splitter.app`** into **`/Applications`**.
 3. Remove the quarantine attribute in Terminal once:
 
@@ -99,7 +100,8 @@ open "/Applications/Rabbit Network Splitter.app"
 - **پروفایل‌ها و پشتیبان‌گیری JSON (`Export / Import`):** برای **خانه (Home)**، **شرکت (Office)** یا **سفر** پروفایل‌های کاملاً مستقل بسازید و با یک کلیک از تمام تنظیمات خروجی `.json` گرفته و روی لپ‌تاپ یا مک دیگر Import کنید.
 - **تشخیص خودکار DNS شبکه + لیست DNS سفارشی:** DNS واقعی DHCP کارت‌های **Wi-Fi** و **LAN** به‌صورت خودکار به‌عنوان `Wi-Fi DNS (auto)` و `LAN DNS (auto)` اضافه و بروزرسانی می‌شود (به‌علاوه لیست DNSهای دلخواه شما).
 - **حل مشکل Split-DNS (`/etc/resolver/` + `/etc/hosts`):** برای دامنه‌های داخلی که پشت VPN به IP دیگری تبدیل می‌شوند، برنامه فایل `/etc/resolver/<domain>` و بلوک اختصاصی `/etc/hosts` را مدیریت کرده و کش `mDNSResponder` را Flush می‌کند.
-- **پشتیبانی از Wildcard DNS (`*.ir`, `*.example.com`):** تمام درخواست‌های DNS مربوط به یک پسوند را از طریق `/etc/resolver/<suffix>` به DNS دلخواهتان می‌فرستد.
+- **بایپس کشوری GeoIP (`Iran`, `China`, `Russia`, `Turkey`, `UAE`, `Germany`, `UK`, `US` + کد ISO دلخواه):** دانلود و کش رنج‌های تجمیع‌شده IPv4 از `ipdeny.com` و روت کردن کل ترافیک یک کشور از روی **Wi-Fi** یا **LAN** تنها با یک کلیک (ذخیره‌شده داخل هر پروفایل).
+- **پشتیبانی از Wildcard DNS (`*.ir`, `*.example.com`):** تمام درخواست‌های DNS مربوط به یک پسوند را از طریق `/etc/resolver/<suffix>` به DNS دلخواهتان می‌فرستد (برای عبور کامل ترافیک آن کشور از **GeoIP** استفاده کنید).
 - **اسکن اپلیکیشن‌های باز (`Scan Apps`):** نمایش برنامه‌های در حال اجرا همراه با آیکون واقعی، IPهای فعال (`lsof -i4`)، Reverse DNS و وضعیت مسیر فعلی، با امکان **Import گروهی** در یک کلیک.
 - **حالت `No-Password` واقعی (یک‌بار برای همیشه):** با یک‌بار تایید، یک Helper امن (`/usr/local/bin/rabbit-dns-sync`) و قانون محدود `/etc/sudoers.d/wifibypass` نصب می‌شود تا تغییر `route`، `/etc/hosts` و `/etc/resolver/` بدون پرسیدن مداوم رمز ادمین انجام شود.
 - **اعمال خودکار (`Auto-Apply`):** هر وقت کلید **`VPN`**، **`Wi-Fi/LAN`**، **DNS** یا **پروفایل** را عوض کنید، برنامه خودش بلافاصله تغییرات را اعمال می‌کند.
@@ -114,7 +116,7 @@ open "/Applications/Rabbit Network Splitter.app"
 
 #### روش ۱: دانلود از Releases (`.dmg` یا `.zip`)
 
-- آخرین نسخه **`Rabbit-Network-Splitter-v1.6.1-macOS.dmg`** (پیشنهادی) یا `.zip` را از صفحه [Releases](https://github.com/mohammadsml/Rabbit-Network-Splitter/releases/latest) دانلود کنید.
+- آخرین نسخه **`Rabbit-Network-Splitter-v1.7.0-macOS.dmg`** (پیشنهادی) یا `.zip` را از صفحه [Releases](https://github.com/mohammadsml/Rabbit-Network-Splitter/releases/latest) دانلود کنید.
 - فایل `.dmg` را باز کرده و **`Rabbit Network Splitter.app`** را داخل پوشه **`Applications`** بکشید.
 - یک‌بار در ترمینال دستور زیر را بزنید تا محدودیت Gatekeeper برداشته شود:
 

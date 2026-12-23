@@ -27,6 +27,12 @@ final class NetworkManager: ObservableObject {
     @Published var showProfilesSheet: Bool = false
     @Published var newProfileName: String = ""
 
+    @Published var geoRules: [GeoBypassRule] = []
+    @Published var showGeoIPSheet: Bool = false
+    @Published var geoBusyCode: String? = nil
+    @Published var customCountryCode: String = ""
+    @Published var geoDefaultVia: RouteInterfaceOption = .wifi
+
     @Published var rules: [RouteRule] = []
     @Published var staticRouteCount: Int = 0
     @Published var isBusy: Bool = false
@@ -68,15 +74,17 @@ final class NetworkManager: ObservableObject {
             activeProfileID = selected.id
             rules = selected.rules
             dnsServers = selected.dnsServers
+            geoRules = selected.geoRules
         } else {
             // Migrate existing rules.json + dns.json into a Default profile
             let legacyRules = store.load()
             let legacyDNS = store.loadDNS()
-            let defaultProfile = BypassProfile(name: "Default", rules: legacyRules, dnsServers: legacyDNS)
+            let defaultProfile = BypassProfile(name: "Default", rules: legacyRules, dnsServers: legacyDNS, geoRules: [])
             profiles = [defaultProfile]
             activeProfileID = defaultProfile.id
             rules = legacyRules
             dnsServers = legacyDNS
+            geoRules = []
             syncActiveProfileToStore()
         }
         if let savedTheme = UserDefaults.standard.string(forKey: "themeMode"),
@@ -291,6 +299,7 @@ final class NetworkManager: ObservableObject {
         if let idx = profiles.firstIndex(where: { $0.id == activeProfileID }) {
             profiles[idx].rules = rules
             profiles[idx].dnsServers = dnsServers
+            profiles[idx].geoRules = geoRules
         }
         store.saveProfiles(RabbitBackup(version: 1, exportedAt: Date(), activeProfileID: activeProfileID, profiles: profiles))
     }
@@ -305,6 +314,185 @@ final class NetworkManager: ObservableObject {
         syncActiveProfileToStore()
     }
 
+    // MARK: - GeoIP Country Bypass
+
+    func addGeoCountry(code rawCode: String, routeVia: RouteInterfaceOption) {
+        let code = rawCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard GeoIPManager.isValidCountryCode(code) else {
+            lastError = "Enter a valid 2-letter ISO country code (e.g. ir, cn, ru, tr)."
+            return
+        }
+        if geoRules.contains(where: { $0.countryCode == code }) {
+            lastError = "Country \(code.uppercased()) is already in your GeoIP list."
+            return
+        }
+        lastError = nil
+        let name = GeoIPManager.countryName(for: code)
+        let rule = GeoBypassRule(countryCode: code, name: name, isEnabled: true, routeVia: routeVia)
+        geoRules.append(rule)
+        syncActiveProfileToStore()
+        log("Added GeoIP country: \(rule.flag) \(name) (\(code.uppercased())) via \(routeVia.label)")
+        refreshGeoZone(id: rule.id)
+    }
+
+    func toggleGeoRule(id: UUID) {
+        guard let idx = geoRules.firstIndex(where: { $0.id == id }) else { return }
+        geoRules[idx].isEnabled.toggle()
+        syncActiveProfileToStore()
+    }
+
+    func setGeoRuleRouteVia(id: UUID, option: RouteInterfaceOption) {
+        guard let idx = geoRules.firstIndex(where: { $0.id == id }) else { return }
+        geoRules[idx].routeVia = option
+        syncActiveProfileToStore()
+        log("Updated GeoIP \(geoRules[idx].countryCode.uppercased()) target to \(option.label)")
+    }
+
+    func deleteGeoRule(id: UUID) {
+        guard let rule = geoRules.first(where: { $0.id == id }) else { return }
+        geoRules.removeAll { $0.id == id }
+        syncActiveProfileToStore()
+        log("Removed GeoIP country: \(rule.name) (\(rule.countryCode.uppercased()))")
+    }
+
+    func refreshGeoZone(id: UUID) {
+        guard let idx = geoRules.firstIndex(where: { $0.id == id }) else { return }
+        let code = geoRules[idx].countryCode
+        geoBusyCode = code
+        lastError = nil
+        log("Downloading GeoIP CIDR zone for \(code.uppercased())...")
+
+        Task {
+            do {
+                let cidrs = try await GeoIPManager.downloadZone(for: code)
+                if let currentIdx = geoRules.firstIndex(where: { $0.id == id }) {
+                    geoRules[currentIdx].cidrCount = cidrs.count
+                    geoRules[currentIdx].lastUpdated = Date()
+                    syncActiveProfileToStore()
+                }
+                log("Downloaded \(cidrs.count) CIDR ranges for \(code.uppercased()).")
+            } catch {
+                lastError = error.localizedDescription
+                log("GeoIP download failed for \(code.uppercased()): \(error.localizedDescription)")
+            }
+            geoBusyCode = nil
+        }
+    }
+
+    func applyGeoRules() {
+        lastError = nil
+        let enabled = geoRules.filter { $0.isEnabled }
+        guard !enabled.isEmpty else {
+            lastError = "Enable at least one country in GeoIP Bypass first."
+            return
+        }
+
+        isBusy = true
+        log("Preparing GeoIP routes for \(enabled.map { $0.countryCode.uppercased() }.joined(separator: ", "))...")
+
+        Task {
+            var pairs: [(cidr: String, gw: String)] = []
+            var seen = Set<String>()
+            var missingGW: [String] = []
+
+            for i in geoRules.indices where geoRules[i].isEnabled {
+                let code = geoRules[i].countryCode
+                let gw = activeGateway(for: geoRules[i].routeVia)
+                guard IPValidator.isValidIPv4(gw) else {
+                    missingGW.append("\(code.uppercased()) (\(geoRules[i].routeVia.label))")
+                    continue
+                }
+                var cidrs = GeoIPManager.loadCachedCIDRs(for: code)
+                if cidrs.isEmpty {
+                    do {
+                        cidrs = try await GeoIPManager.downloadZone(for: code)
+                        geoRules[i].cidrCount = cidrs.count
+                        geoRules[i].lastUpdated = Date()
+                    } catch {
+                        lastError = error.localizedDescription
+                        log("GeoIP download failed for \(code.uppercased()): \(error.localizedDescription)")
+                        continue
+                    }
+                }
+                geoRules[i].cidrCount = cidrs.count
+                for cidr in cidrs where !seen.contains(cidr) {
+                    seen.insert(cidr)
+                    pairs.append((cidr: cidr, gw: gw))
+                }
+            }
+            syncActiveProfileToStore()
+
+            guard !pairs.isEmpty else {
+                isBusy = false
+                if !missingGW.isEmpty {
+                    lastError = "Missing valid gateway for: \(missingGW.joined(separator: ", "))"
+                }
+                return
+            }
+
+            let count = pairs.count
+            log("Applying \(count) GeoIP CIDR routes (this may take a few seconds)...")
+
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.executeBulkRouteScript(pairs: pairs, deleteOnly: false)
+            }.value
+
+            isBusy = false
+            switch result {
+            case .success:
+                for i in geoRules.indices where geoRules[i].isEnabled {
+                    let gw = activeGateway(for: geoRules[i].routeVia)
+                    if IPValidator.isValidIPv4(gw) {
+                        geoRules[i].isActive = true
+                    }
+                }
+                log("Applied \(count) GeoIP CIDR routes successfully.")
+                refreshRouteStatuses()
+            case .failure(let err):
+                lastError = err.localizedDescription
+                log("GeoIP apply error: \(err.localizedDescription)")
+            }
+        }
+    }
+
+    func removeAllGeoRoutes() {
+        lastError = nil
+        var pairs: [(cidr: String, gw: String)] = []
+        var seen = Set<String>()
+        for rule in geoRules {
+            for cidr in GeoIPManager.loadCachedCIDRs(for: rule.countryCode) where !seen.contains(cidr) {
+                seen.insert(cidr)
+                pairs.append((cidr: cidr, gw: ""))
+            }
+        }
+        guard !pairs.isEmpty else {
+            lastError = "No cached GeoIP routes to remove."
+            return
+        }
+
+        isBusy = true
+        log("Removing \(pairs.count) GeoIP CIDR routes...")
+
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.executeBulkRouteScript(pairs: pairs, deleteOnly: true)
+            }.value
+
+            isBusy = false
+            switch result {
+            case .success:
+                for i in geoRules.indices {
+                    geoRules[i].isActive = false
+                }
+                log("Removed \(pairs.count) GeoIP CIDR routes.")
+                refreshRouteStatuses()
+            case .failure(let err):
+                lastError = err.localizedDescription
+                log("GeoIP remove error: \(err.localizedDescription)")
+            }
+        }
+    }
+
     // MARK: - Profiles & Export/Import
 
     func switchProfile(to id: UUID) {
@@ -314,12 +502,13 @@ final class NetworkManager: ObservableObject {
         activeProfileID = target.id
         rules = target.rules
         dnsServers = target.dnsServers
+        geoRules = target.geoRules
         newDNSServerID = dnsServers.first?.id
         store.save(rules)
         store.saveDNS(dnsServers)
         store.saveProfiles(RabbitBackup(version: 1, exportedAt: Date(), activeProfileID: activeProfileID, profiles: profiles))
         refreshRouteStatuses()
-        log("Switched profile to \"\(target.name)\" (\(rules.count) rule(s), \(dnsServers.count) DNS)")
+        log("Switched profile to \"\(target.name)\" (\(rules.count) rule(s), \(dnsServers.count) DNS, \(geoRules.count) GeoIP)")
         scheduleAutoApply()
     }
 
@@ -361,7 +550,7 @@ final class NetworkManager: ObservableObject {
             candidate = "\(source.name) Copy \(n)"
             n += 1
         }
-        let dup = BypassProfile(name: candidate, rules: source.rules, dnsServers: source.dnsServers)
+        let dup = BypassProfile(name: candidate, rules: source.rules, dnsServers: source.dnsServers, geoRules: source.geoRules)
         profiles.append(dup)
         syncActiveProfileToStore()
         log("Duplicated profile \"\(source.name)\" -> \"\(candidate)\"")
@@ -1569,6 +1758,44 @@ final class NetworkManager: ObservableObject {
             return args.contains("delete") ? "\(cmd) >/dev/null 2>&1 || true" : cmd
         }
         return runWithAdminPrivileges(lines.joined(separator: "; "))
+    }
+
+    nonisolated private static func executeBulkRouteScript(pairs: [(cidr: String, gw: String)], deleteOnly: Bool) -> Result<String, NSError> {
+        let isRoot = geteuid() == 0
+        let useSudoN = !isRoot && checkPasswordlessRoute()
+        let prefix = isRoot ? "/sbin/route" : (useSudoN ? "/usr/bin/sudo -n /sbin/route" : "/sbin/route")
+
+        var scriptLines = ["#!/bin/sh"]
+        for pair in pairs {
+            guard IPValidator.isValidTarget(pair.cidr) else { continue }
+            if deleteOnly {
+                scriptLines.append("\(prefix) -n delete -net \(pair.cidr) >/dev/null 2>&1 || true")
+            } else {
+                guard IPValidator.isValidIPv4(pair.gw) else { continue }
+                scriptLines.append("\(prefix) -n add -net \(pair.cidr) \(pair.gw) >/dev/null 2>&1 || \(prefix) -n change -net \(pair.cidr) \(pair.gw) >/dev/null 2>&1 || true")
+            }
+        }
+
+        let tempScript = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rabbit-geo-\(UUID().uuidString).sh")
+        defer { try? FileManager.default.removeItem(at: tempScript) }
+        do {
+            try scriptLines.joined(separator: "\n").write(to: tempScript, atomically: true, encoding: .utf8)
+        } catch {
+            return .failure(error as NSError)
+        }
+
+        if isRoot || useSudoN {
+            let (status, output) = runProcess("/bin/sh", arguments: [tempScript.path])
+            if status == 0 {
+                return .success(output)
+            }
+            return .failure(NSError(domain: "WiFiBypass", code: Int(status), userInfo: [
+                NSLocalizedDescriptionKey: output.trimmingCharacters(in: .whitespacesAndNewlines)
+            ]))
+        }
+
+        let safePath = tempScript.path.replacingOccurrences(of: "'", with: "'\\''")
+        return runWithAdminPrivileges("/bin/sh '\(safePath)'")
     }
 
     nonisolated private static func runWithAdminPrivileges(_ shellCommand: String) -> Result<String, NSError> {
