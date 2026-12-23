@@ -16,7 +16,11 @@
 </p>
 
 <p align="center">
-  <img src="screenshots/main-window-dark.png" width="880" alt="Rabbit Network Splitter Screenshot" />
+  <img src="screenshots/main-window-dark.png" width="880" alt="Rabbit Network Splitter Main Window" />
+</p>
+
+<p align="center">
+  <img src="screenshots/geoip-bypass-dark.png" width="880" alt="Rabbit Network Splitter GeoIP Country Bypass" />
 </p>
 
 ---
