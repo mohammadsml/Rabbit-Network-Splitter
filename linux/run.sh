@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PYTHONPATH="${SCRIPT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
+
+if [[ -x "${SCRIPT_DIR}/.venv/bin/python" ]]; then
+  exec "${SCRIPT_DIR}/.venv/bin/python" -m rabbit_linux.app "$@"
+else
+  exec python3 -m rabbit_linux.app "$@"
+fi
