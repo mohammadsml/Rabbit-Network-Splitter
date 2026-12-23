@@ -44,6 +44,10 @@ struct ContentView: View {
             GeoIPSheet(manager: manager)
                 .preferredColorScheme(manager.themeMode.colorScheme)
         }
+        .sheet(isPresented: $manager.showLeakCheckSheet) {
+            LeakCheckSheet(vm: manager.leakCheckVM)
+                .preferredColorScheme(manager.themeMode.colorScheme)
+        }
         .alert("Reset All Static Routes?", isPresented: $manager.showResetConfirm) {
             Button("Cancel", role: .cancel) {}
             Button("Reset \(manager.staticRouteCount) Route(s)", role: .destructive) {
@@ -148,6 +152,14 @@ struct ContentView: View {
                     }
                     .controlSize(.small)
                     .help("Bypass all IP ranges of selected countries (Iran, China, Russia, etc.)")
+
+                    Button {
+                        manager.showLeakCheckSheet = true
+                    } label: {
+                        Label("Leak Check", systemImage: "shield.lefthalf.filled")
+                    }
+                    .controlSize(.small)
+                    .help("Test IPv4/IPv6, STUN (WebRTC UDP), DNS leaks, and WHOIS lookup")
 
                     Button {
                         manager.showScanAppsSheet = true

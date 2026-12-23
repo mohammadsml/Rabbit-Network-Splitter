@@ -16,6 +16,9 @@ SOURCES=(
     Sources/AppScanner.swift
     Sources/ScanAppsSheet.swift
     Sources/ProfilesSheet.swift
+    Sources/LeakCheckManager.swift
+    Sources/LeakCheckSheet.swift
+    Sources/MenuBarPopoverView.swift
     Sources/NetworkManager.swift
     Sources/ContentView.swift
     Sources/WiFiBypassApp.swift

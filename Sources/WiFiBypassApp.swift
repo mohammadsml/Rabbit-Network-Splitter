@@ -4,7 +4,9 @@ import AppKit
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let manager = NetworkManager()
+    let telemetry = MenuBarTelemetry()
     private var statusItem: NSStatusItem?
+    private var popover: NSPopover?
     private weak var mainWindow: NSWindow?
     private var launchAtLoginItem: NSMenuItem?
     private let launchedInBackground = CommandLine.arguments.contains("--background")
@@ -109,47 +111,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 button.image = NSImage(systemSymbolName: "hare.fill", accessibilityDescription: "Rabbit Network Splitter")
             }
             button.toolTip = "Rabbit Network Splitter"
+            button.action = #selector(togglePopover)
+            button.target = self
         }
 
-        let menu = NSMenu()
-        let openItem = NSMenuItem(title: "Open Rabbit Network Splitter", action: #selector(showMainWindow), keyEquivalent: "o")
-        openItem.target = self
-        menu.addItem(openItem)
-
-        menu.addItem(.separator())
-
-        let applyItem = NSMenuItem(title: "Apply Routes", action: #selector(applyRoutesAction), keyEquivalent: "")
-        applyItem.target = self
-        menu.addItem(applyItem)
-
-        let removeItem = NSMenuItem(title: "Remove Rules", action: #selector(removeRulesAction), keyEquivalent: "")
-        removeItem.target = self
-        menu.addItem(removeItem)
-
-        let refreshItem = NSMenuItem(title: "Refresh Status", action: #selector(refreshAction), keyEquivalent: "r")
-        refreshItem.target = self
-        menu.addItem(refreshItem)
-
-        menu.addItem(.separator())
-
-        let loginItem = NSMenuItem(title: "Start at Login (Background)", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
-        loginItem.target = self
-        loginItem.state = isLaunchAtLoginEnabled() ? .on : .off
-        menu.addItem(loginItem)
-        self.launchAtLoginItem = loginItem
-
-        let updateItem = NSMenuItem(title: "Check for Updates...", action: #selector(checkUpdatesAction), keyEquivalent: "")
-        updateItem.target = self
-        menu.addItem(updateItem)
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(title: "Quit Rabbit Network Splitter", action: #selector(quitApp), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
-
-        item.menu = menu
+        let pop = NSPopover()
+        pop.behavior = .transient
+        pop.animates = true
+        pop.contentViewController = NSHostingController(
+            rootView: MenuBarPopoverView(
+                manager: manager,
+                telemetry: telemetry,
+                onOpenMain: { [weak self] in
+                    self?.popover?.performClose(nil)
+                    self?.showMainWindow()
+                },
+                onOpenLeakCheck: { [weak self] in
+                    self?.popover?.performClose(nil)
+                    self?.showMainWindow()
+                    self?.manager.showLeakCheckSheet = true
+                },
+                onQuit: {
+                    NSApp.terminate(nil)
+                }
+            )
+        )
+        self.popover = pop
         statusItem = item
+    }
+
+    @objc private func togglePopover() {
+        guard let pop = popover, let button = statusItem?.button else { return }
+        if pop.isShown {
+            pop.performClose(nil)
+        } else {
+            pop.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     @objc func showMainWindow() {
