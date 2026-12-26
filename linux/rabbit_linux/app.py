@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import webbrowser
 from datetime import datetime
 from pathlib import Path
@@ -482,8 +483,18 @@ class ScanAppsDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
+    _sig_rule_resolved = Signal(str, list)
+    _sig_nopass_done = Signal(bool, str)
+    _sig_apply_done = Signal(list)
+    _sig_update_done = Signal(object, str, bool)
+
     def __init__(self, start_in_background: bool = False) -> None:
         super().__init__()
+        self._busy = False
+        self._sig_rule_resolved.connect(self._on_rule_resolved)
+        self._sig_nopass_done.connect(self._on_nopass_done)
+        self._sig_apply_done.connect(self._on_apply_done)
+        self._sig_update_done.connect(self._on_update_done)
         self.store = RuleStore()
         self.geoip = GeoIPManager(self.store.geoip_dir)
         self.settings = self.store.load_settings()
@@ -714,9 +725,9 @@ class MainWindow(QMainWindow):
 
         # Action Bar
         abar = QHBoxLayout()
-        apply_btn = QPushButton("Apply Routes")
-        apply_btn.setObjectName("primary")
-        apply_btn.clicked.connect(self.apply_routes)
+        self.apply_btn = QPushButton("Apply Routes")
+        self.apply_btn.setObjectName("primary")
+        self.apply_btn.clicked.connect(self.apply_routes)
         self.auto_apply_chk = QCheckBox("Auto-Apply")
         self.auto_apply_chk.setChecked(self.auto_apply)
         self.auto_apply_chk.toggled.connect(self._on_auto_apply_toggled)
@@ -729,7 +740,7 @@ class MainWindow(QMainWindow):
         self.logs_btn.setCheckable(True)
         self.logs_btn.toggled.connect(lambda v: self.log_box.setVisible(v))
 
-        abar.addWidget(apply_btn)
+        abar.addWidget(self.apply_btn)
         abar.addWidget(self.auto_apply_chk)
         abar.addWidget(rm_btn)
         abar.addWidget(reset_btn)
@@ -1045,10 +1056,27 @@ class MainWindow(QMainWindow):
         via = "lan" if self.via_in.currentText() == "LAN" else "wifi"
         dns_id = self.dns_in.currentData() if kind in ("domain", "wildcard") else None
         rule = RouteRule(target=value, note=note.strip(), route_via=via, dns_server_id=dns_id, sync_hosts=kind in ("domain", "wildcard"))
+        self.rules.append(rule)
+        self.save_active_profile()
+        self._refresh_rules_table()
         if kind == "domain":
             dns = next((d for d in self.dns_servers if d.id == dns_id), None)
-            rule.resolved_ips = net.resolve_ipv4(value, dns.ip if dns else None)
-        self.rules.append(rule)
+            dns_ip = dns.ip if dns else None
+            rule_id = rule.id
+
+            def _resolve_bg() -> None:
+                ips = net.resolve_ipv4(value, dns_ip)
+                self._sig_rule_resolved.emit(rule_id, ips)
+
+            threading.Thread(target=_resolve_bg, daemon=True).start()
+        else:
+            self.schedule_auto_apply()
+
+    def _on_rule_resolved(self, rule_id: str, ips: list) -> None:
+        for r in self.rules:
+            if r.id == rule_id:
+                r.resolved_ips = list(ips)
+                break
         self.save_active_profile()
         self._refresh_rules_table()
         self.schedule_auto_apply()
@@ -1179,56 +1207,110 @@ class MainWindow(QMainWindow):
             self._auto_timer.start()
 
     def enable_passwordless(self) -> None:
-        ok, msg = net.install_passwordless_mode()
+        if self._busy:
+            return
+        self._busy = True
+        self.nopass_btn.setEnabled(False)
+        self.nopass_btn.setText("Setting up…")
+
+        def _worker() -> None:
+            ok, msg = net.install_passwordless_mode()
+            self._sig_nopass_done.emit(ok, msg)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_nopass_done(self, ok: bool, msg: str) -> None:
+        self._busy = False
+        self.nopass_btn.setEnabled(True)
         self.log(msg)
         self.nopass_btn.setText("No-Password ✓" if net.has_passwordless_mode() else "No-Password")
         if not ok:
             QMessageBox.warning(self, APP_NAME, msg)
 
     def apply_routes(self) -> None:
-        route_lines: list[str] = []
-        hosts_entries: list[str] = []
-        resolvers: list[tuple[str, str]] = []
+        if self._busy:
+            return
+        self._busy = True
+        self.apply_btn.setEnabled(False)
+        self.apply_btn.setText("Applying…")
 
-        for r in self.rules:
-            if not r.is_enabled:
-                continue
-            if r.is_domain and not r.use_vpn:
-                dns = next((d for d in self.dns_servers if d.id == r.dns_server_id), None)
-                ips = net.resolve_ipv4(r.target, dns.ip if dns else None)
-                if ips:
-                    r.resolved_ips = ips
-                if r.sync_hosts and r.resolved_ips:
-                    hosts_entries.append(f"{r.resolved_ips[0]} {r.target}")
-                if r.sync_hosts and dns:
-                    resolvers.append((r.target, dns.ip))
-            elif r.is_wildcard_domain and not r.use_vpn:
-                dns = next((d for d in self.dns_servers if d.id == r.dns_server_id), None)
-                if dns and r.wildcard_suffix:
-                    resolvers.append((r.wildcard_suffix, dns.ip))
+        # Snapshot inputs on the UI thread
+        rules_snapshot = [
+            (
+                r.id,
+                r.target,
+                r.is_enabled,
+                r.is_domain,
+                r.is_wildcard_domain,
+                r.wildcard_suffix,
+                r.use_vpn,
+                r.sync_hosts,
+                list(r.resolved_ips),
+                r.route_via,
+                next((d.ip for d in self.dns_servers if d.id == r.dns_server_id), None),
+                self.active_gateway(r.route_via),
+                (self.lan_endpoint.device if r.route_via == "lan" and self.lan_endpoint else (self.wifi_endpoint.device if r.route_via == "wifi" and self.wifi_endpoint else "")),
+            )
+            for r in self.rules
+        ]
 
-            if r.is_wildcard_domain:
-                continue
-            targets = r.resolved_ips if r.is_domain else [r.target]
-            for t in targets:
-                if not IPValidator.is_valid_target(t):
+        def _worker() -> None:
+            route_lines: list[str] = []
+            hosts_entries: list[str] = []
+            resolvers: list[tuple[str, str]] = []
+            resolved_updates: list[tuple[str, list[str]]] = []
+            logs: list[str] = []
+
+            for (rid, target, enabled, is_domain, is_wc, wc_suffix, use_vpn, sync_hosts, resolved_ips, _via, dns_ip, gw, dev) in rules_snapshot:
+                if not enabled:
                     continue
-                if r.use_vpn:
-                    route_lines.append(f"route del {t}")
-                else:
-                    gw = self.active_gateway(r.route_via)
-                    if IPValidator.is_valid_ipv4(gw):
-                        ep = self.lan_endpoint if r.route_via == "lan" else self.wifi_endpoint
-                        dev_part = f" dev {ep.device}" if ep else ""
+                if is_domain and not use_vpn:
+                    ips = net.resolve_ipv4(target, dns_ip)
+                    if ips:
+                        resolved_ips = ips
+                        resolved_updates.append((rid, ips))
+                    if sync_hosts and resolved_ips:
+                        hosts_entries.append(f"{resolved_ips[0]} {target}")
+                    if sync_hosts and dns_ip:
+                        resolvers.append((target, dns_ip))
+                elif is_wc and not use_vpn:
+                    if dns_ip and wc_suffix:
+                        resolvers.append((wc_suffix, dns_ip))
+
+                if is_wc:
+                    continue
+                targets = resolved_ips if is_domain else [target]
+                for t in targets:
+                    if not IPValidator.is_valid_target(t):
+                        continue
+                    if use_vpn:
+                        route_lines.append(f"route del {t}")
+                    elif IPValidator.is_valid_ipv4(gw):
+                        dev_part = f" dev {dev}" if dev else ""
                         route_lines.append(f"route replace {t} via {gw}{dev_part}")
 
+            if route_lines:
+                ok, out = net.execute_route_batch(route_lines)
+                logs.append("Routes applied." if ok else f"Route error: {out}")
+            if hosts_entries or resolvers:
+                ok, out = net.sync_hosts_and_dns(hosts_entries, resolvers)
+                logs.append(out if ok else f"DNS sync error: {out}")
+            self._sig_apply_done.emit([resolved_updates, logs])
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_apply_done(self, payload: list) -> None:
+        resolved_updates, logs = payload
+        updates_map = dict(resolved_updates)
+        for r in self.rules:
+            if r.id in updates_map:
+                r.resolved_ips = updates_map[r.id]
+        for line in logs:
+            self.log(line)
         self.save_active_profile()
-        if route_lines:
-            ok, out = net.execute_route_batch(route_lines)
-            self.log("Routes applied." if ok else f"Route error: {out}")
-        if hosts_entries or resolvers:
-            ok, out = net.sync_hosts_and_dns(hosts_entries, resolvers)
-            self.log(out if ok else f"DNS sync error: {out}")
+        self._busy = False
+        self.apply_btn.setEnabled(True)
+        self.apply_btn.setText("Apply Routes")
         self._refresh_rules_table()
 
     def remove_rules(self) -> None:
@@ -1304,13 +1386,21 @@ class MainWindow(QMainWindow):
         ScanAppsDialog(self).exec()
 
     def check_updates(self, silent: bool = False) -> None:
-        try:
-            info = net.check_latest_release()
-        except Exception as exc:
+        def _worker() -> None:
+            try:
+                info = net.check_latest_release()
+                self._sig_update_done.emit(info, "", silent)
+            except Exception as exc:
+                self._sig_update_done.emit(None, str(exc), silent)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_update_done(self, info: object, error: str, silent: bool) -> None:
+        if error:
             if not silent:
-                QMessageBox.warning(self, APP_NAME, f"Could not check updates: {exc}")
+                QMessageBox.warning(self, APP_NAME, f"Could not check updates: {error}")
             return
-        if not info:
+        if not info or not isinstance(info, dict):
             return
         self.update_info = info
         if info["is_newer"]:

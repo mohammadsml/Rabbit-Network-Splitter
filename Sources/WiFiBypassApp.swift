@@ -193,9 +193,12 @@ struct WiFiBypassApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
     var body: some Scene {
-        WindowGroup("Rabbit Network Splitter") {
+        Window("Rabbit Network Splitter", id: "main") {
             ContentView(manager: appDelegate.manager)
         }
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+        }
     }
 }
