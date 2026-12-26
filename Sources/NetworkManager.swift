@@ -506,6 +506,10 @@ final class NetworkManager: ObservableObject {
         dnsServers = target.dnsServers
         geoRules = target.geoRules
         newDNSServerID = dnsServers.first?.id
+        let detected = Self.detectEndpoints()
+        wifiEndpoint = detected.wifi
+        lanEndpoint = detected.lan
+        syncAutoInterfaceDNS()
         store.save(rules)
         store.saveDNS(dnsServers)
         store.saveProfiles(RabbitBackup(version: 1, exportedAt: Date(), activeProfileID: activeProfileID, profiles: profiles))
@@ -1178,6 +1182,10 @@ final class NetworkManager: ObservableObject {
         }
 
         isBusy = true
+        let detected = Self.detectEndpoints()
+        wifiEndpoint = detected.wifi
+        lanEndpoint = detected.lan
+        syncAutoInterfaceDNS()
         let enabledDomains = rules.filter { $0.isEnabled && !$0.useVPN && $0.isDomain }.map { rule -> (UUID, String, String?, String) in
             let server = dnsServer(for: rule.dnsServerID)
             return (rule.id, rule.target, server?.ip, server?.displayLabel ?? "System DNS")
