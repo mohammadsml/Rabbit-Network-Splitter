@@ -57,7 +57,7 @@ jobs:
         shell: pwsh
         run: |
           Compress-Archive -Path "dist/Rabbit-Network-Splitter-Windows.exe" -DestinationPath "Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip" -Force
-          ls -lh Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip
+          Get-Item Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip | Select-Object Name, Length
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
