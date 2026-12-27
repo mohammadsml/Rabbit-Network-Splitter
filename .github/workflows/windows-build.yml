@@ -1,0 +1,84 @@
+name: Windows Build & Beta Release
+
+on:
+  push:
+    branches:
+      - windows
+    paths:
+      - "windows/**"
+      - "Resources/AppIcon.png"
+      - ".github/workflows/windows-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r windows/requirements.txt pyinstaller pillow
+
+      - name: Compile check & unit tests
+        run: |
+          python -m compileall -q windows/main.py windows/rabbit_windows
+          python -m unittest discover -s windows/tests -v
+
+      - name: Convert AppIcon.png to AppIcon.ico
+        run: |
+          python -c "from PIL import Image; img = Image.open('Resources/AppIcon.png'); img.save('windows/AppIcon.ico', format='ICO', sizes=[(256,256),(128,128),(64,64),(48,48),(32,32),(16,16)])"
+
+      - name: Build standalone Windows exe (UAC Admin enabled)
+        run: |
+          pyinstaller `
+            --noconfirm `
+            --clean `
+            --onefile `
+            --windowed `
+            --uac-admin `
+            --name "Rabbit-Network-Splitter-Windows" `
+            --icon "windows/AppIcon.ico" `
+            --add-data "Resources/AppIcon.png;." `
+            --paths "windows" `
+            windows/main.py
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/Rabbit-Network-Splitter-Windows.exe" -DestinationPath "Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip" -Force
+          ls -lh Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rabbit-Network-Splitter-Windows-beta
+          path: Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip
+
+      - name: Publish GitHub Pre-Release (v1.9.2-windows-beta)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = "v1.9.2-windows-beta"
+          $asset = "Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $asset --clobber
+          } else {
+            gh release create $tag $asset `
+              --target windows `
+              --prerelease `
+              --title "v1.9.2 Windows Beta (PySide6 / Qt6)" `
+              --notes "First Windows beta build from the \`windows\` branch.`n`n- Standalone single-file \`.exe\` with \`--uac-admin\` (prompts Run as Administrator once on launch)`n- Split-Routing via \`route.exe\`, Split-DNS & Wildcard DNS via Windows NRPT + hosts file`n- GeoIP Country Bypass, Leak Check & Lookup, Scan Running Apps, Profiles & JSON Backup, System Tray Popover`n`nPlease test on Windows 10/11 and report any issues before merging to \`main\`."
+          }
