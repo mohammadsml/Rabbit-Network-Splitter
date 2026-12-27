@@ -116,6 +116,33 @@ struct MenuBarPopoverView: View {
 
             Divider()
 
+            // Wi-Fi / LAN / VPN Local & Public IPs
+            VStack(alignment: .leading, spacing: 5) {
+                ifaceIPRow(
+                    icon: "wifi",
+                    title: "Wi-Fi (\(manager.wifiEndpoint?.device ?? "—"))",
+                    localIP: manager.wifiEndpoint?.gateway ?? "",
+                    publicIP: manager.wifiPublicIP
+                )
+                ifaceIPRow(
+                    icon: "cable.connector",
+                    title: "LAN (\(manager.lanEndpoint?.device ?? "—"))",
+                    localIP: manager.lanEndpoint?.gateway ?? "",
+                    publicIP: manager.lanPublicIP
+                )
+                if !manager.headerVPNInterface.isEmpty {
+                    ifaceIPRow(
+                        icon: "lock.fill",
+                        title: "VPN (\(manager.headerVPNInterface))",
+                        localIP: "",
+                        publicIP: manager.headerPublicIP,
+                        tint: .green
+                    )
+                }
+            }
+
+            Divider()
+
             // Footer actions
             HStack(spacing: 6) {
                 Button("Open Rabbit…") { onOpenMain() }
@@ -150,12 +177,52 @@ struct MenuBarPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 330)
+        .frame(width: 340)
         .onAppear {
             telemetry.start()
+            manager.refreshHeaderPublicIP()
         }
         .onDisappear {
             telemetry.stop()
+        }
+    }
+
+    private func ifaceIPRow(icon: String, title: String, localIP: String, publicIP: IPIdentityInfo?, tint: Color = .secondary) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.caption2)
+                    .foregroundStyle(localIP.isEmpty && publicIP == nil ? .secondary : (tint == .secondary ? .green : tint))
+                    .frame(width: 14)
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !localIP.isEmpty {
+                    Text(localIP)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.primary)
+                }
+            }
+            if let pub = publicIP {
+                HStack(spacing: 4) {
+                    Text("↳ \(pub.flag) \(pub.ip)")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    if !pub.countryCode.isEmpty {
+                        Text(pub.countryCode.uppercased())
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(tint == .secondary ? .secondary : tint)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 0.5)
+                            .background((tint == .secondary ? Color.secondary : tint).opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                    Spacer()
+                }
+                .padding(.leading, 20)
+            }
         }
     }
 

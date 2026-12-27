@@ -65,6 +65,29 @@ final class NetworkManager: ObservableObject {
     private var lastAppliedPFLines: [String] = []
     private var autoApplyTask: Task<Void, Never>? = nil
 
+    // Collapsible route folders
+    @Published var collapsedGroups: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "collapsedGroups") ?? [])
+    @Published var showFolderAlert: Bool = false
+    @Published var folderNameInput: String = ""
+    @Published var pendingFolderRuleID: UUID? = nil
+    @Published var renamingFolderOldName: String? = nil
+    @Published var dropTargetRuleID: UUID? = nil
+    @Published var dropTargetGroup: String? = nil
+    var draggingRuleID: UUID? = nil
+
+    var existingGroupNames: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for r in rules {
+            guard let g = r.groupName?.trimmingCharacters(in: .whitespacesAndNewlines), !g.isEmpty else { continue }
+            if !seen.contains(g) {
+                seen.insert(g)
+                result.append(g)
+            }
+        }
+        return result.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
     // Serverless GitHub update checker
     @Published var isCheckingUpdate: Bool = false
     @Published var updateAvailableVersion: String? = nil
@@ -1205,29 +1228,38 @@ final class NetworkManager: ObservableObject {
         """
 
         let tempHelper = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rabbit-dns-sync-\(UUID().uuidString).sh")
+        let tempKSHelper = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("rabbit-ks-sync-\(UUID().uuidString).sh")
         do {
             try helperScript.write(to: tempHelper, atomically: true, encoding: .utf8)
+            try KillSwitchManager.helperScript.write(to: tempKSHelper, atomically: true, encoding: .utf8)
         } catch {
             lastError = error.localizedDescription
             return
         }
 
         let safeTempHelper = tempHelper.path.replacingOccurrences(of: "'", with: "'\\''")
-        let ruleLine = "\(user) ALL=(ALL) NOPASSWD: /sbin/route, \(Self.dnsSyncHelperPath)"
+        let safeTempKSHelper = tempKSHelper.path.replacingOccurrences(of: "'", with: "'\\''")
+        let ruleLine = "\(user) ALL=(ALL) NOPASSWD: /sbin/route, \(Self.dnsSyncHelperPath), \(KillSwitchManager.helperPath)"
         let setupCmd = [
             "/bin/mkdir -p /usr/local/bin",
             "/bin/cp '\(safeTempHelper)' '\(Self.dnsSyncHelperPath)'",
             "/usr/sbin/chown root:wheel '\(Self.dnsSyncHelperPath)'",
             "/bin/chmod 0755 '\(Self.dnsSyncHelperPath)'",
+            "/bin/cp '\(safeTempKSHelper)' '\(KillSwitchManager.helperPath)'",
+            "/usr/sbin/chown root:wheel '\(KillSwitchManager.helperPath)'",
+            "/bin/chmod 0755 '\(KillSwitchManager.helperPath)'",
             "umask 0277 && printf '%s\\n' '\(ruleLine)' > /etc/sudoers.d/wifibypass.tmp && /usr/sbin/visudo -cf /etc/sudoers.d/wifibypass.tmp && /bin/mv /etc/sudoers.d/wifibypass.tmp /etc/sudoers.d/wifibypass && /bin/chmod 0440 /etc/sudoers.d/wifibypass"
         ].joined(separator: " && ")
 
         isBusy = true
-        log("Enabling full No-Password mode (route + DNS/hosts helper) for user \(user)...")
+        log("Enabling full No-Password mode (route + DNS/hosts + Kill Switch helpers) for user \(user)...")
 
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                defer { try? FileManager.default.removeItem(at: tempHelper) }
+                defer {
+                    try? FileManager.default.removeItem(at: tempHelper)
+                    try? FileManager.default.removeItem(at: tempKSHelper)
+                }
                 return Self.runWithAdminPrivileges(setupCmd)
             }.value
 
@@ -1235,7 +1267,7 @@ final class NetworkManager: ObservableObject {
             switch result {
             case .success:
                 hasPasswordlessRoute = Self.checkPasswordlessRoute()
-                log(hasPasswordlessRoute ? "Full No-Password mode enabled! No more password prompts." : "Setup completed.")
+                log(hasPasswordlessRoute ? "Full No-Password mode enabled (route + DNS + Kill Switch)!" : "Setup completed.")
             case .failure(let error):
                 lastError = error.localizedDescription
                 log("Error enabling No-Password mode: \(error.localizedDescription)")
@@ -1489,6 +1521,135 @@ final class NetworkManager: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - Route Folders / Groups
+
+    func toggleGroupCollapsed(_ name: String) {
+        if collapsedGroups.contains(name) {
+            collapsedGroups.remove(name)
+        } else {
+            collapsedGroups.insert(name)
+        }
+        UserDefaults.standard.set(Array(collapsedGroups), forKey: "collapsedGroups")
+    }
+
+    private func persistRulesInBackground() {
+        let rulesSnapshot = rules
+        let activeID = activeProfileID
+        if let idx = profiles.firstIndex(where: { $0.id == activeID }) {
+            profiles[idx].rules = rulesSnapshot
+        }
+        let backup = RabbitBackup(version: 1, exportedAt: Date(), activeProfileID: activeID, profiles: profiles)
+        let storeRef = store
+        Task.detached(priority: .utility) {
+            storeRef.save(rulesSnapshot)
+            storeRef.saveProfiles(backup)
+        }
+    }
+
+    func setRuleGroup(ruleID: UUID, groupName: String?) {
+        guard let idx = rules.firstIndex(where: { $0.id == ruleID }) else { return }
+        let cleaned = groupName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (cleaned?.isEmpty == false) ? cleaned : nil
+        guard rules[idx].groupName != normalized else { return }
+
+        var copy = rules
+        copy[idx].groupName = normalized
+        rules = copy
+        if let g = normalized {
+            collapsedGroups.remove(g)
+            UserDefaults.standard.set(Array(collapsedGroups), forKey: "collapsedGroups")
+        }
+        persistRulesInBackground()
+    }
+
+    func moveRule(idString: String, toGroup groupName: String?) {
+        guard let uuid = UUID(uuidString: idString.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+        setRuleGroup(ruleID: uuid, groupName: groupName)
+    }
+
+    func moveRule(idString: String, beforeRuleID targetID: UUID) {
+        guard let sourceID = UUID(uuidString: idString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              sourceID != targetID,
+              let srcIdx = rules.firstIndex(where: { $0.id == sourceID }),
+              let dstIdx = rules.firstIndex(where: { $0.id == targetID }) else { return }
+
+        var copy = rules
+        let targetGroup = copy[dstIdx].groupName
+        var moving = copy.remove(at: srcIdx)
+        moving.groupName = targetGroup
+        let insertIdx = copy.firstIndex(where: { $0.id == targetID }) ?? copy.endIndex
+        copy.insert(moving, at: insertIdx)
+        rules = copy
+        persistRulesInBackground()
+    }
+
+    func setGroupEnabled(groupName: String, enabled: Bool) {
+        var changed = false
+        for i in rules.indices where (rules[i].groupName ?? "") == groupName {
+            if rules[i].isEnabled != enabled {
+                rules[i].isEnabled = enabled
+                changed = true
+            }
+        }
+        if changed {
+            saveRules()
+            refreshRouteStatuses()
+            log("Folder \"\(groupName)\": set all rules \(enabled ? "ON" : "OFF")")
+            scheduleAutoApply()
+        }
+    }
+
+    func renameGroup(from oldName: String, to newName: String) {
+        let cleaned = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, cleaned != oldName else { return }
+        for i in rules.indices where (rules[i].groupName ?? "") == oldName {
+            rules[i].groupName = cleaned
+        }
+        if collapsedGroups.remove(oldName) != nil {
+            collapsedGroups.insert(cleaned)
+            UserDefaults.standard.set(Array(collapsedGroups), forKey: "collapsedGroups")
+        }
+        saveRules()
+        log("Renamed folder \"\(oldName)\" -> \"\(cleaned)\"")
+    }
+
+    func deleteGroup(groupName: String) {
+        for i in rules.indices where (rules[i].groupName ?? "") == groupName {
+            rules[i].groupName = nil
+        }
+        collapsedGroups.remove(groupName)
+        UserDefaults.standard.set(Array(collapsedGroups), forKey: "collapsedGroups")
+        saveRules()
+        log("Ungrouped folder \"\(groupName)\" (rules kept)")
+    }
+
+    func promptNewFolder(for ruleID: UUID) {
+        pendingFolderRuleID = ruleID
+        renamingFolderOldName = nil
+        folderNameInput = ""
+        showFolderAlert = true
+    }
+
+    func promptRenameFolder(_ oldName: String) {
+        pendingFolderRuleID = nil
+        renamingFolderOldName = oldName
+        folderNameInput = oldName
+        showFolderAlert = true
+    }
+
+    func commitFolderAlert() {
+        let name = folderNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        if let oldName = renamingFolderOldName {
+            renameGroup(from: oldName, to: name)
+        } else if let ruleID = pendingFolderRuleID {
+            setRuleGroup(ruleID: ruleID, groupName: name)
+        }
+        pendingFolderRuleID = nil
+        renamingFolderOldName = nil
+        folderNameInput = ""
     }
 
     func removeRuleRoutes() {
@@ -1958,7 +2119,7 @@ final class NetworkManager: ObservableObject {
             return true
         }
         let (status, _) = runProcess("/usr/bin/sudo", arguments: ["-n", "-l", "/sbin/route"])
-        return status == 0 && checkPasswordlessDNSSync()
+        return status == 0 && checkPasswordlessDNSSync() && KillSwitchManager.hasPasswordlessHelper()
     }
 
     nonisolated private static func executeRouteCommands(_ commands: [[String]]) -> Result<String, NSError> {

@@ -73,13 +73,14 @@ struct RouteRule: Identifiable, Codable, Equatable {
     var resolvedIPs: [String] = []
     var killSwitch: Bool = false
     var appName: String? = nil
+    var groupName: String? = nil
 
     // Runtime-only status fields (not persisted)
     var isActive: Bool = false
     var actualRouteDesc: String = ""
 
     enum CodingKeys: String, CodingKey {
-        case id, target, note, isEnabled, useVPN, routeVia, dnsServerID, syncHosts, resolvedIPs, killSwitch, appName
+        case id, target, note, isEnabled, useVPN, routeVia, dnsServerID, syncHosts, resolvedIPs, killSwitch, appName, groupName
     }
 
     init(
@@ -94,6 +95,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
         resolvedIPs: [String] = [],
         killSwitch: Bool = false,
         appName: String? = nil,
+        groupName: String? = nil,
         isActive: Bool = false,
         actualRouteDesc: String = ""
     ) {
@@ -108,6 +110,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
         self.resolvedIPs = resolvedIPs
         self.killSwitch = killSwitch
         self.appName = appName
+        self.groupName = groupName
         self.isActive = isActive
         self.actualRouteDesc = actualRouteDesc
     }
@@ -125,6 +128,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
         resolvedIPs = try container.decodeIfPresent([String].self, forKey: .resolvedIPs) ?? []
         killSwitch = try container.decodeIfPresent(Bool.self, forKey: .killSwitch) ?? false
         appName = try container.decodeIfPresent(String.self, forKey: .appName)
+        groupName = try container.decodeIfPresent(String.self, forKey: .groupName)
         isActive = false
         actualRouteDesc = ""
     }

@@ -78,6 +78,17 @@ struct ContentView: View {
         } message: {
             Text(manager.updateAlertMessage)
         }
+        .alert(manager.renamingFolderOldName == nil ? "New Folder" : "Rename Folder", isPresented: $manager.showFolderAlert) {
+            TextField("Folder name (e.g. Bank, Work, Office)", text: $manager.folderNameInput)
+            Button("Cancel", role: .cancel) {}
+            Button(manager.renamingFolderOldName == nil ? "Move Here" : "Rename") {
+                manager.commitFolderAlert()
+            }
+        } message: {
+            Text(manager.renamingFolderOldName == nil
+                ? "Enter a folder name to group this rule inside a collapsible section."
+                : "Enter a new name for this folder.")
+        }
     }
 
     private var headerCard: some View {
@@ -554,8 +565,201 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(24)
             } else {
+                let groupNames = manager.existingGroupNames
                 List {
-                    ForEach(manager.rules) { rule in
+                    // Named collapsible folders (accordion)
+                    ForEach(groupNames, id: \.self) { groupName in
+                        let groupRules = manager.rules.filter { ($0.groupName ?? "") == groupName }
+                        let isCollapsed = manager.collapsedGroups.contains(groupName)
+                        let enabledCount = groupRules.filter(\.isEnabled).count
+                        let matchedCount = groupRules.filter(\.isActive).count
+                        let allEnabled = !groupRules.isEmpty && enabledCount == groupRules.count
+
+                        Section {
+                            if !isCollapsed {
+                                ForEach(groupRules) { rule in
+                                    ruleRow(rule, groupNames: groupNames)
+                                }
+                            }
+                        } header: {
+                            HStack(spacing: 8) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        manager.toggleGroupCollapsed(groupName)
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 12)
+                                        Image(systemName: isCollapsed ? "folder.fill" : "folder.fill.badge.gearshape")
+                                            .font(.caption)
+                                            .foregroundStyle(RabbitTheme.accent)
+                                        Text(groupName)
+                                            .font(.callout.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                        Text("(\(enabledCount)/\(groupRules.count) on • \(matchedCount) matched)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                Spacer()
+
+                                Toggle("", isOn: Binding(
+                                    get: { allEnabled },
+                                    set: { manager.setGroupEnabled(groupName: groupName, enabled: $0) }
+                                ))
+                                .labelsHidden()
+                                .toggleStyle(.checkbox)
+                                .help("Enable or disable all rules in this folder")
+
+                                Menu {
+                                    Button {
+                                        manager.promptRenameFolder(groupName)
+                                    } label: {
+                                        Label("Rename Folder…", systemImage: "pencil")
+                                    }
+                                    Button {
+                                        manager.setGroupEnabled(groupName: groupName, enabled: true)
+                                    } label: {
+                                        Label("Enable All", systemImage: "checkmark.circle")
+                                    }
+                                    Button {
+                                        manager.setGroupEnabled(groupName: groupName, enabled: false)
+                                    } label: {
+                                        Label("Disable All", systemImage: "circle")
+                                    }
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        manager.deleteGroup(groupName: groupName)
+                                    } label: {
+                                        Label("Ungroup (Keep Rules)", systemImage: "folder.badge.minus")
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis.circle")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .menuStyle(.borderlessButton)
+                                .frame(width: 20)
+                            }
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 8)
+                            .background(manager.dropTargetGroup == groupName ? RabbitTheme.accent.opacity(0.22) : Color.primary.opacity(0.05))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(manager.dropTargetGroup == groupName ? RabbitTheme.accent : Color.clear, lineWidth: 2)
+                            )
+                            .cornerRadius(6)
+                            .onDrop(
+                                of: ["public.text"],
+                                isTargeted: Binding(
+                                    get: { manager.dropTargetGroup == groupName },
+                                    set: { targeted in
+                                        if targeted {
+                                            manager.dropTargetGroup = groupName
+                                            manager.dropTargetRuleID = nil
+                                        } else if manager.dropTargetGroup == groupName {
+                                            manager.dropTargetGroup = nil
+                                        }
+                                    }
+                                )
+                            ) { providers in
+                                let fastID = manager.draggingRuleID?.uuidString
+                                manager.draggingRuleID = nil
+                                manager.dropTargetGroup = nil
+                                manager.dropTargetRuleID = nil
+                                if let idStr = fastID {
+                                    DispatchQueue.main.async {
+                                        manager.moveRule(idString: idStr, toGroup: groupName)
+                                    }
+                                    return true
+                                }
+                                return Self.handleRuleDrop(providers: providers) { idStr in
+                                    DispatchQueue.main.async {
+                                        manager.moveRule(idString: idStr, toGroup: groupName)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Ungrouped rules
+                    let ungrouped = manager.rules.filter { ($0.groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty }
+                    if !ungrouped.isEmpty {
+                        Section {
+                            ForEach(ungrouped) { rule in
+                                ruleRow(rule, groupNames: groupNames)
+                            }
+                        } header: {
+                            if !groupNames.isEmpty {
+                                Text("Ungrouped (\(ungrouped.count))")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.vertical, 3)
+                                    .padding(.horizontal, 6)
+                                    .background(manager.dropTargetGroup == "__ungrouped__" ? RabbitTheme.accent.opacity(0.20) : Color.clear)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6)
+                                            .stroke(manager.dropTargetGroup == "__ungrouped__" ? RabbitTheme.accent : Color.clear, lineWidth: 2)
+                                    )
+                                    .cornerRadius(6)
+                                    .contentShape(Rectangle())
+                                    .onDrop(
+                                        of: ["public.text"],
+                                        isTargeted: Binding(
+                                            get: { manager.dropTargetGroup == "__ungrouped__" },
+                                            set: { targeted in
+                                                if targeted {
+                                                    manager.dropTargetGroup = "__ungrouped__"
+                                                    manager.dropTargetRuleID = nil
+                                                } else if manager.dropTargetGroup == "__ungrouped__" {
+                                                    manager.dropTargetGroup = nil
+                                                }
+                                            }
+                                        )
+                                    ) { providers in
+                                        let fastID = manager.draggingRuleID?.uuidString
+                                        manager.draggingRuleID = nil
+                                        manager.dropTargetGroup = nil
+                                        manager.dropTargetRuleID = nil
+                                        if let idStr = fastID {
+                                            DispatchQueue.main.async {
+                                                manager.moveRule(idString: idStr, toGroup: nil)
+                                            }
+                                            return true
+                                        }
+                                        return Self.handleRuleDrop(providers: providers) { idStr in
+                                            DispatchQueue.main.async {
+                                                manager.moveRule(idString: idStr, toGroup: nil)
+                                            }
+                                        }
+                                    }
+                            }
+                        }
+                    }
+                }
+                .listStyle(.inset)
+            }
+        } label: {
+            HStack {
+                Text("Bypass Rules (\(manager.rules.filter(\.isEnabled).count) enabled)")
+                Spacer()
+                Text("Matched: \(manager.rules.filter(\.isActive).count)  •  Static routes on Mac: \(manager.staticRouteCount)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func ruleRow(_ rule: RouteRule, groupNames: [String]) -> some View {
                         HStack(spacing: 10) {
                             Toggle("", isOn: Binding(
                                 get: { rule.isEnabled },
@@ -760,6 +964,42 @@ struct ContentView: View {
                             statusBadge(isActive: rule.isActive, desc: rule.actualRouteDesc, useVPN: rule.useVPN)
                                 .frame(width: 112, alignment: .trailing)
 
+                            // Fixed column: Folder / Group menu
+                            Menu {
+                                ForEach(groupNames, id: \.self) { gName in
+                                    Button {
+                                        manager.setRuleGroup(ruleID: rule.id, groupName: gName)
+                                    } label: {
+                                        if rule.groupName == gName {
+                                            Label(gName, systemImage: "checkmark")
+                                        } else {
+                                            Label(gName, systemImage: "folder")
+                                        }
+                                    }
+                                }
+                                if !groupNames.isEmpty {
+                                    Divider()
+                                }
+                                Button {
+                                    manager.promptNewFolder(for: rule.id)
+                                } label: {
+                                    Label("New Folder…", systemImage: "folder.badge.plus")
+                                }
+                                if rule.groupName != nil {
+                                    Button {
+                                        manager.setRuleGroup(ruleID: rule.id, groupName: nil)
+                                    } label: {
+                                        Label("Remove from Folder", systemImage: "folder.badge.minus")
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: rule.groupName != nil ? "folder.fill" : "folder")
+                                    .foregroundStyle(rule.groupName != nil ? RabbitTheme.accent : .secondary)
+                            }
+                            .menuStyle(.borderlessButton)
+                            .frame(width: 24, alignment: .center)
+                            .help("Move rule into a folder")
+
                             // Fixed column: Delete
                             Button(role: .destructive) {
                                 manager.deleteRule(rule)
@@ -771,21 +1011,76 @@ struct ContentView: View {
                             .frame(width: 22, alignment: .center)
                             .help("Remove from list")
                         }
-                        .padding(.vertical, 3)
-                    }
-                }
-                .listStyle(.inset)
-            }
-        } label: {
-            HStack {
-                Text("Bypass Rules (\(manager.rules.filter(\.isEnabled).count) enabled)")
-                Spacer()
-                Text("Matched: \(manager.rules.filter(\.isActive).count)  •  Static routes on Mac: \(manager.staticRouteCount)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 4)
+                        .background(manager.dropTargetRuleID == rule.id ? RabbitTheme.accent.opacity(0.10) : Color.clear)
+                        .overlay(alignment: .top) {
+                            if manager.dropTargetRuleID == rule.id {
+                                HStack(spacing: 0) {
+                                    Circle()
+                                        .fill(RabbitTheme.accent)
+                                        .frame(width: 7, height: 7)
+                                    Rectangle()
+                                        .fill(RabbitTheme.accent)
+                                        .frame(height: 2.5)
+                                }
+                                .offset(y: -1)
+                            }
+                        }
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(Color.primary.opacity(isDark ? 0.12 : 0.09))
+                                .frame(height: 1)
+                        }
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
+                        .contentShape(Rectangle())
+                        .onDrag {
+                            manager.draggingRuleID = rule.id
+                            return NSItemProvider(object: rule.id.uuidString as NSString)
+                        }
+                        .onDrop(
+                            of: ["public.text"],
+                            isTargeted: Binding(
+                                get: { manager.dropTargetRuleID == rule.id },
+                                set: { targeted in
+                                    if targeted {
+                                        manager.dropTargetRuleID = rule.id
+                                        manager.dropTargetGroup = nil
+                                    } else if manager.dropTargetRuleID == rule.id {
+                                        manager.dropTargetRuleID = nil
+                                    }
+                                }
+                            )
+                        ) { providers in
+                            let fastID = manager.draggingRuleID?.uuidString
+                            manager.draggingRuleID = nil
+                            manager.dropTargetRuleID = nil
+                            manager.dropTargetGroup = nil
+                            if let idStr = fastID {
+                                DispatchQueue.main.async {
+                                    manager.moveRule(idString: idStr, beforeRuleID: rule.id)
+                                }
+                                return true
+                            }
+                            return Self.handleRuleDrop(providers: providers) { idStr in
+                                DispatchQueue.main.async {
+                                    manager.moveRule(idString: idStr, beforeRuleID: rule.id)
+                                }
+                            }
+                        }
+    }
+
+    private static func handleRuleDrop(providers: [NSItemProvider], completion: @escaping (String) -> Void) -> Bool {
+        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
+            return false
+        }
+        provider.loadObject(ofClass: NSString.self) { object, _ in
+            if let str = object as? String {
+                completion(str)
             }
         }
-        .frame(maxHeight: .infinity)
+        return true
     }
 
     private func statusBadge(isActive: Bool, desc: String, useVPN: Bool = false) -> some View {

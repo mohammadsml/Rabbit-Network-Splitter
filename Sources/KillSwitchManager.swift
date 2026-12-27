@@ -4,6 +4,47 @@ enum KillSwitchManager {
     static let anchorName = "com.rabbit.killswitch"
     static let anchorFilePath = "/etc/pf.anchors/rabbit-killswitch"
     static let mainWrapperPath = "/etc/pf.anchors/rabbit-main.conf"
+    static let helperPath = "/usr/local/bin/rabbit-ks-sync"
+
+    static var helperScript: String {
+        """
+        #!/bin/sh
+        set -e
+        MODE="$1"
+        if [ "$MODE" = "clear" ]; then
+          /sbin/pfctl -a "\(anchorName)" -F all >/dev/null 2>&1 || true
+          /sbin/pfctl -f /etc/pf.conf >/dev/null 2>&1 || true
+          /bin/rm -f "\(anchorFilePath)" "\(mainWrapperPath)"
+          exit 0
+        fi
+        [ -f "$MODE" ] || exit 1
+        /bin/mkdir -p /etc/pf.anchors
+        /bin/cp "$MODE" "\(anchorFilePath)"
+        /bin/chmod 644 "\(anchorFilePath)"
+        { /bin/cat /etc/pf.conf; echo ''; echo 'anchor "\(anchorName)"'; echo 'load anchor "\(anchorName)" from "\(anchorFilePath)"'; } > "\(mainWrapperPath)"
+        /bin/chmod 644 "\(mainWrapperPath)"
+        /sbin/pfctl -n -f "\(mainWrapperPath)"
+        /sbin/pfctl -f "\(mainWrapperPath)"
+        /sbin/pfctl -E >/dev/null 2>&1 || true
+        /sbin/pfctl -F states >/dev/null 2>&1 || true
+        """
+    }
+
+    static func hasPasswordlessHelper() -> Bool {
+        guard FileManager.default.fileExists(atPath: helperPath) else { return false }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        proc.arguments = ["-n", "-l", helperPath]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
 
     static func buildRules(
         rules: [RouteRule],
@@ -53,6 +94,29 @@ enum KillSwitchManager {
          .replacingOccurrences(of: "\"", with: "\\\"")
     }
 
+    private static func runSudoHelper(_ arg: String) -> Result<String, Error> {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        proc.arguments = ["-n", helperPath, arg]
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        do {
+            try proc.run()
+            let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            if proc.terminationStatus == 0 {
+                return .success(String(data: outData, encoding: .utf8) ?? "")
+            }
+            let msg = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "sudo failed"
+            return .failure(NSError(domain: "KillSwitch", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: msg]))
+        } catch {
+            return .failure(error)
+        }
+    }
+
     private static func runPrivilegedShell(_ command: String) -> Result<String, Error> {
         let script = "do shell script \"\(escapeForAppleScript(command))\" with administrator privileges"
         let proc = Process()
@@ -90,7 +154,10 @@ enum KillSwitchManager {
         }
         defer { try? FileManager.default.removeItem(at: tmpAnchorURL) }
 
-        // Build wrapper loading stock /etc/pf.conf PLUS our anchor so macOS actually evaluates our block rules!
+        if hasPasswordlessHelper() {
+            return runSudoHelper(tmpAnchorURL.path)
+        }
+
         let cmd = """
         mkdir -p /etc/pf.anchors && \
         cp "\(tmpAnchorURL.path)" "\(anchorFilePath)" && \
@@ -106,6 +173,9 @@ enum KillSwitchManager {
     }
 
     static func clear() -> Result<String, Error> {
+        if hasPasswordlessHelper() {
+            return runSudoHelper("clear")
+        }
         let cmd = """
         /sbin/pfctl -a "\(anchorName)" -F all >/dev/null 2>&1 || true; \
         /sbin/pfctl -f /etc/pf.conf >/dev/null 2>&1 || true; \
