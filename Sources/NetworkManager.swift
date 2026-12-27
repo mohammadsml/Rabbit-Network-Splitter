@@ -74,10 +74,18 @@ final class NetworkManager: ObservableObject {
     @Published var dropTargetRuleID: UUID? = nil
     @Published var dropTargetGroup: String? = nil
     var draggingRuleID: UUID? = nil
+    @Published var customGroupNames: [String] = UserDefaults.standard.stringArray(forKey: "customGroupNames") ?? []
 
     var existingGroupNames: [String] {
         var seen = Set<String>()
         var result: [String] = []
+        for g in customGroupNames {
+            let trimmed = g.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty && !seen.contains(trimmed) {
+                seen.insert(trimmed)
+                result.append(trimmed)
+            }
+        }
         for r in rules {
             guard let g = r.groupName?.trimmingCharacters(in: .whitespacesAndNewlines), !g.isEmpty else { continue }
             if !seen.contains(g) {
@@ -1607,6 +1615,10 @@ final class NetworkManager: ObservableObject {
         for i in rules.indices where (rules[i].groupName ?? "") == oldName {
             rules[i].groupName = cleaned
         }
+        if let idx = customGroupNames.firstIndex(of: oldName) {
+            customGroupNames[idx] = cleaned
+            UserDefaults.standard.set(customGroupNames, forKey: "customGroupNames")
+        }
         if collapsedGroups.remove(oldName) != nil {
             collapsedGroups.insert(cleaned)
             UserDefaults.standard.set(Array(collapsedGroups), forKey: "collapsedGroups")
@@ -1619,13 +1631,15 @@ final class NetworkManager: ObservableObject {
         for i in rules.indices where (rules[i].groupName ?? "") == groupName {
             rules[i].groupName = nil
         }
+        customGroupNames.removeAll { $0 == groupName }
+        UserDefaults.standard.set(customGroupNames, forKey: "customGroupNames")
         collapsedGroups.remove(groupName)
         UserDefaults.standard.set(Array(collapsedGroups), forKey: "collapsedGroups")
         saveRules()
         log("Ungrouped folder \"\(groupName)\" (rules kept)")
     }
 
-    func promptNewFolder(for ruleID: UUID) {
+    func promptNewFolder(for ruleID: UUID?) {
         pendingFolderRuleID = ruleID
         renamingFolderOldName = nil
         folderNameInput = ""
@@ -1645,7 +1659,19 @@ final class NetworkManager: ObservableObject {
         if let oldName = renamingFolderOldName {
             renameGroup(from: oldName, to: name)
         } else if let ruleID = pendingFolderRuleID {
+            if !customGroupNames.contains(name) {
+                customGroupNames.append(name)
+                UserDefaults.standard.set(customGroupNames, forKey: "customGroupNames")
+            }
             setRuleGroup(ruleID: ruleID, groupName: name)
+        } else {
+            if !customGroupNames.contains(name) {
+                customGroupNames.append(name)
+                UserDefaults.standard.set(customGroupNames, forKey: "customGroupNames")
+            }
+            collapsedGroups.remove(name)
+            UserDefaults.standard.set(Array(collapsedGroups), forKey: "collapsedGroups")
+            log("Created folder \"\(name)\"")
         }
         pendingFolderRuleID = nil
         renamingFolderOldName = nil
