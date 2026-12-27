@@ -204,6 +204,10 @@ class RouteRule:
     route_via: RouteInterfaceOption = "wifi"
     dns_server_id: Optional[str] = None
     sync_hosts: bool = True
+    kill_switch: bool = False
+    folder: str = ""
+    is_app_rule: bool = False
+    app_exe_path: str = ""
     resolved_ips: list[str] = field(default_factory=list)
     # Runtime-only fields
     is_active: bool = False
@@ -220,7 +224,8 @@ class RouteRule:
     @property
     def is_domain(self) -> bool:
         return (
-            not self.is_wildcard_domain
+            not self.is_app_rule
+            and not self.is_wildcard_domain
             and not IPValidator.is_valid_target(self.target)
             and IPValidator.is_valid_domain(self.target)
         )
@@ -229,7 +234,7 @@ class RouteRule:
     def probe_ips(self) -> list[str]:
         if self.is_wildcard_domain:
             return []
-        if self.is_domain:
+        if self.is_domain or self.is_app_rule:
             return [ip for ip in self.resolved_ips if IPValidator.is_valid_ipv4(ip)]
         if "/" in self.target:
             ip = self.target.split("/", 1)[0]
@@ -246,6 +251,10 @@ class RouteRule:
             "routeVia": self.route_via,
             "dnsServerID": self.dns_server_id,
             "syncHosts": self.sync_hosts,
+            "killSwitch": self.kill_switch,
+            "folder": self.folder,
+            "isAppRule": self.is_app_rule,
+            "appExePath": self.app_exe_path,
             "resolvedIPs": self.resolved_ips,
         }
 
@@ -261,6 +270,10 @@ class RouteRule:
             route_via="lan" if via == "lan" else "wifi",
             dns_server_id=data.get("dnsServerID"),
             sync_hosts=bool(data.get("syncHosts", True)),
+            kill_switch=bool(data.get("killSwitch", False)),
+            folder=str(data.get("folder", "") or ""),
+            is_app_rule=bool(data.get("isAppRule", False)),
+            app_exe_path=str(data.get("appExePath", "") or ""),
             resolved_ips=[str(ip) for ip in (data.get("resolvedIPs") or [])],
         )
 

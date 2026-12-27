@@ -32,6 +32,7 @@ from .models import IPValidator, NetworkEndpoint
 HOSTS_BEGIN = "# BEGIN WiFiBypass"
 HOSTS_END = "# END WiFiBypass"
 NRPT_COMMENT = "RabbitNetworkSplitter"
+KILL_SWITCH_GROUP = "RabbitKillSwitch"
 WINDOWS_HOSTS_PATH = Path(r"C:\Windows\System32\drivers\etc\hosts")
 
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -328,7 +329,7 @@ def inspect_routes_batch(ips: list[str]) -> dict[str, tuple[str, str]]:
     ps = (
         f"$ips = @({ip_list_ps}); "
         "$out = foreach ($ip in $ips) { "
-        "  $r = Find-NetRoute -RemoteIPAddress $ip -ErrorAction SilentlyContinue | Select-Object -First 1; "
+        "  $r = Find-NetRoute -RemoteIPAddress $ip -ErrorAction SilentlyContinue | Where-Object { $_.DestinationPrefix } | Select-Object -First 1; "
         "  if ($r) { [PSCustomObject]@{ IP = $ip; NextHop = [string]$r.NextHop; InterfaceAlias = [string]$r.InterfaceAlias } } "
         "}; "
         "$out | ConvertTo-Json -Compress"
@@ -351,26 +352,7 @@ def inspect_routes_batch(ips: list[str]) -> dict[str, tuple[str, str]]:
 def count_static_routes() -> int:
     if os.name != "nt":
         return 0
-    rc, out = _run(["route", "print", "-4"], timeout=10)
-    if rc != 0:
-        return 0
-    count = 0
-    in_active = False
-    for line in out.splitlines():
-        s = line.strip()
-        if s.startswith("Active Routes:"):
-            in_active = True
-            continue
-        if s.startswith("===="):
-            if in_active and count > 0:
-                break
-            continue
-        if not in_active:
-            continue
-        parts = s.split()
-        if len(parts) >= 4 and IPValidator.is_valid_ipv4(parts[0]) and parts[0] not in ("0.0.0.0", "127.0.0.0", "224.0.0.0", "255.255.255.255"):
-            count += 1
-    return count
+    return len(list_static_routes())
 
 
 def resolve_ipv4(domain: str, dns_ip: Optional[str] = None) -> list[str]:
@@ -568,10 +550,35 @@ class ScannedApp:
     pid: int
     name: str
     connections: list[AppConnection]
+    exe_path: str = ""
 
     @property
     def unique_ip_count(self) -> int:
         return len({c.ip for c in self.connections})
+
+
+def get_process_exe_map() -> dict[int, str]:
+    """Return {pid: full_exe_path} for running Windows processes in a single PowerShell call."""
+    if os.name != "nt":
+        return {}
+    ps = (
+        "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.ExecutablePath } | "
+        "Select-Object ProcessId,ExecutablePath | ConvertTo-Json -Compress"
+    )
+    rc, out = _run_ps(ps, timeout=10)
+    if rc != 0 or not out:
+        return {}
+    try:
+        data = json.loads(out)
+        items = [data] if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        res: dict[int, str] = {}
+        for i in items:
+            if isinstance(i, dict) and i.get("ProcessId") and i.get("ExecutablePath"):
+                res[int(i["ProcessId"])] = str(i["ExecutablePath"])
+        return res
+    except Exception:
+        return {}
 
 
 def parse_tasklist_csv(raw_csv: str) -> dict[int, str]:
@@ -610,6 +617,23 @@ def parse_netstat_tcp(raw_out: str) -> list[tuple[int, str, str]]:
     return results
 
 
+def resolve_app_ips(app_name: str) -> list[str]:
+    """Return sorted unique active remote IPv4 addresses for all PIDs matching `app_name`."""
+    if os.name != "nt" or not app_name.strip():
+        return []
+    target_l = app_name.strip().lower()
+    _, task_out = _run(["tasklist", "/FO", "CSV", "/NH"], timeout=10)
+    pid_names = parse_tasklist_csv(task_out)
+    target_pids = {pid for pid, name in pid_names.items() if name.lower() == target_l}
+    if not target_pids:
+        return []
+    rc, net_out = _run(["netstat", "-ano", "-p", "TCP"], timeout=10)
+    if rc != 0:
+        return []
+    ips = sorted({ip for pid, ip, _ in parse_netstat_tcp(net_out) if pid in target_pids})
+    return ips
+
+
 def scan_running_apps(wifi_dev: str = "", lan_dev: str = "") -> list[ScannedApp]:
     """Scan active established IPv4 TCP connections on Windows using `netstat` + `tasklist`."""
     if os.name != "nt":
@@ -624,9 +648,11 @@ def scan_running_apps(wifi_dev: str = "", lan_dev: str = "") -> list[ScannedApp]
     parsed_conns = [(pid, ip, port) for pid, ip, port in parse_netstat_tcp(net_out) if pid != 0]
     unique_ips = sorted({ip for _, ip, _ in parsed_conns})
     meta_map = get_adapter_meta_map()
+    exe_map = get_process_exe_map()
     route_map = inspect_routes_batch(unique_ips) if unique_ips else {}
 
-    grouped: dict[int, tuple[str, list[AppConnection], set[str]]] = {}
+    # Group by process name (case-insensitive) so multi-process apps like chrome.exe stay clean
+    grouped: dict[str, tuple[int, str, str, list[AppConnection], set[str]]] = {}
     badge_cache: dict[str, tuple[str, bool]] = {}
 
     def _badge(ip: str) -> tuple[str, bool]:
@@ -636,30 +662,106 @@ def scan_running_apps(wifi_dev: str = "", lan_dev: str = "") -> list[ScannedApp]
         if dev and is_vpn_interface(dev, meta_map):
             res = (f"VPN ({dev})", True)
         elif wifi_dev and dev.lower() == wifi_dev.lower():
-            res = (f"Wi-Fi ({dev})", False)
+            res = ("Wi-Fi" if dev.lower() == "wi-fi" else f"Wi-Fi ({dev})", False)
         elif lan_dev and dev.lower() == lan_dev.lower():
-            res = (f"LAN ({dev})", False)
+            res = ("LAN" if dev.lower() in ("lan", "ethernet") else f"LAN ({dev})", False)
         else:
             res = (dev or "Unknown", False)
         badge_cache[ip] = res
         return res
 
     for pid, remote_ip, remote_port in parsed_conns:
-        key = f"{remote_ip}:{remote_port}"
         name = pid_names.get(pid, f"PID {pid}")
-        if pid not in grouped:
-            grouped[pid] = (name, [], set())
-        if key in grouped[pid][2]:
+        gkey = name.lower()
+        exe_path = exe_map.get(pid, "")
+        if gkey not in grouped:
+            grouped[gkey] = (pid, name, exe_path, [], set())
+        elif not grouped[gkey][2] and exe_path:
+            g_pid, g_name, _, g_conns, g_seen = grouped[gkey]
+            grouped[gkey] = (g_pid, g_name, exe_path, g_conns, g_seen)
+
+        conn_key = f"{remote_ip}:{remote_port}"
+        if conn_key in grouped[gkey][4]:
             continue
-        grouped[pid][2].add(key)
+        grouped[gkey][4].add(conn_key)
         desc, on_vpn = _badge(remote_ip)
-        grouped[pid][1].append(
+        grouped[gkey][3].append(
             AppConnection(ip=remote_ip, port=remote_port, proto="TCP", route_desc=desc, is_on_vpn=on_vpn)
         )
 
-    apps = [ScannedApp(pid=pid, name=val[0], connections=val[1]) for pid, val in grouped.items()]
+    apps = [ScannedApp(pid=val[0], name=val[1], connections=val[3], exe_path=val[2]) for val in grouped.values()]
     apps.sort(key=lambda a: (-a.unique_ip_count, a.name.lower()))
     return apps
+
+
+def is_kill_switch_active() -> bool:
+    """Return True if any RabbitKillSwitch Windows Firewall rule is currently installed."""
+    if os.name != "nt":
+        return False
+    ps = f"if (Get-NetFirewallRule -Group '{KILL_SWITCH_GROUP}' -ErrorAction SilentlyContinue) {{ 'ON' }} else {{ 'OFF' }}"
+    rc, out = _run_ps(ps, timeout=8)
+    return rc == 0 and out.strip().upper() == "ON"
+
+
+def sync_per_rule_kill_switch(
+    blocked_targets: list[str],
+    wifi_dev: str = "",
+    lan_dev: str = "",
+) -> tuple[bool, str]:
+    """Sync per-rule Kill Switch Windows Firewall rules blocking ONLY `blocked_targets` on Wi-Fi/LAN.
+
+    Does NOT block general Internet or VPN tunnel traffic (OpenVPN/WireGuard stay untouched).
+    """
+    if os.name != "nt":
+        return False, "Windows Firewall Kill Switch is only supported on Windows."
+    if not is_admin():
+        return False, "Administrator privileges required for per-rule Kill Switch."
+
+    valid_targets: list[str] = []
+    seen: set[str] = set()
+    for t in blocked_targets:
+        norm = IPValidator.normalize_target(t)
+        if norm and norm not in seen:
+            seen.add(norm)
+            valid_targets.append(norm)
+
+    ps_lines = [
+        "$ErrorActionPreference = 'Stop'",
+        f"Get-NetFirewallRule -Group '{KILL_SWITCH_GROUP}' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue",
+    ]
+    if not valid_targets:
+        rc, out = _run_ps("; ".join(ps_lines), timeout=15)
+        if rc == 0:
+            return True, "Per-rule Kill Switch cleared."
+        return False, out or f"Failed to clear Kill Switch (code {rc})."
+
+    devs: list[str] = []
+    for d in (wifi_dev, lan_dev):
+        clean = d.strip()
+        if clean and clean not in devs:
+            devs.append(clean)
+    if not devs:
+        return False, "No active Wi-Fi or LAN adapter detected for Kill Switch."
+
+    # Chunk targets so PowerShell arguments stay clean and fast
+    chunk_size = 150
+    for d in devs:
+        safe_d = d.replace("'", "''")
+        for idx in range(0, len(valid_targets), chunk_size):
+            chunk = valid_targets[idx : idx + chunk_size]
+            addr_arr = ",".join(f"'{ip}'" for ip in chunk)
+            part = (idx // chunk_size) + 1
+            ps_lines.append(
+                f"New-NetFirewallRule -Group '{KILL_SWITCH_GROUP}' "
+                f"-DisplayName 'RabbitKillSwitch - {safe_d} (#{part})' "
+                f"-Direction Outbound -Action Block -InterfaceAlias '{safe_d}' "
+                f"-RemoteAddress @({addr_arr}) -Profile Any | Out-Null"
+            )
+
+    rc, out = _run_ps("; ".join(ps_lines), timeout=25)
+    if rc == 0:
+        return True, f"Per-rule Kill Switch active for {len(valid_targets)} target(s) on {', '.join(devs)}."
+    return False, out or f"Failed to sync per-rule Kill Switch (code {rc})."
 
 
 def compare_versions(remote: str, local: str) -> bool:

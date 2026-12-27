@@ -213,6 +213,64 @@ def fetch_public_identity(timeout: int = 7) -> Optional[IPIdentity]:
     return identity
 
 
+def get_interface_ipv4(device: str) -> str:
+    """Return local IPv4 address bound to Windows adapter `device`, if any."""
+    if os.name != "nt" or not device:
+        return ""
+    safe_dev = device.replace("'", "''")
+    ps = (
+        f"(Get-NetIPAddress -InterfaceAlias '{safe_dev}' -AddressFamily IPv4 -ErrorAction SilentlyContinue "
+        "| Where-Object { $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress"
+    )
+    try:
+        kwargs: dict = {
+            "capture_output": True,
+            "text": True,
+            "timeout": 6,
+            "check": False,
+        }
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x08000000
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps],
+            **kwargs,
+        )
+        ip = proc.stdout.strip()
+        return ip if IPValidator.is_valid_ipv4(ip) else ""
+    except Exception:
+        return ""
+
+
+def fetch_interface_public_identity(device: str, timeout: int = 4) -> Optional[IPIdentity]:
+    """Attempt to resolve public IPv4 identity egressing specifically via `device`."""
+    local_ip = get_interface_ipv4(device)
+    if not local_ip:
+        return None
+    curl_bin = shutil.which("curl.exe") or shutil.which("curl")
+    if not curl_bin:
+        return None
+    kwargs: dict = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout + 2,
+        "check": False,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = 0x08000000
+    for url in ("https://api.ipify.org", "https://ipv4.icanhazip.com"):
+        try:
+            proc = subprocess.run(
+                [curl_bin, "--interface", local_ip, "-s", "--max-time", str(timeout), url],
+                **kwargs,
+            )
+            ip = (proc.stdout or "").strip()
+            if proc.returncode == 0 and IPValidator.is_valid_ipv4(ip):
+                return geolocate_ip(ip, timeout=timeout) or IPIdentity(ip=ip)
+        except Exception:
+            continue
+    return None
+
+
 def parse_stun_binding_response(data: bytes, magic_cookie: int = STUN_MAGIC_COOKIE) -> Optional[tuple[str, int]]:
     """Parse RFC 5389 STUN Binding Success Response for IPv4 mapped address."""
     if len(data) < 20 or data[0] != 0x01 or data[1] != 0x01:
