@@ -21,7 +21,11 @@
 </p>
 
 <p align="center">
-  <img src="screenshots/geoip-bypass-dark.png" width="880" alt="Rabbit Network Splitter GeoIP Country Bypass" />
+  <img src="screenshots/cert-finder-dark.png" width="880" alt="Rabbit Network Splitter Certificate Finder" />
+</p>
+
+<p align="center">
+  <img src="screenshots/scan-apps-dark.png" width="880" alt="Rabbit Network Splitter Scan Running Apps & Import IPs" />
 </p>
 
 ---
