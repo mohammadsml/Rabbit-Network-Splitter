@@ -47,6 +47,7 @@ final class NetworkManager: ObservableObject {
     @Published var showResetConfirm: Bool = false
     @Published var showScanAppsSheet: Bool = false
     @Published var showLeakCheckSheet: Bool = false
+    @Published var showCertFinderSheet: Bool = false
     @Published var hasPasswordlessRoute: Bool = false
     @Published var autoApply: Bool = false
     @Published var themeMode: AppThemeMode = .light
@@ -65,6 +66,7 @@ final class NetworkManager: ObservableObject {
 
     let appScanner = AppScanner()
     let leakCheckVM = LeakCheckViewModel()
+    let certFinderVM = CertFinderViewModel()
     let store = RuleStore()
     nonisolated static let hostsBeginMarker = "# BEGIN WiFiBypass"
     nonisolated static let hostsEndMarker = "# END WiFiBypass"

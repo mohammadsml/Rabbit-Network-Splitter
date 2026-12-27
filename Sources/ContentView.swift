@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var manager: NetworkManager
 
     private var isDark: Bool {
@@ -30,7 +31,7 @@ struct ContentView: View {
             footerBar
         }
         .padding(16)
-        .frame(minWidth: 880, minHeight: 610)
+        .frame(minWidth: 720, minHeight: 610)
         .preferredColorScheme(manager.themeMode.colorScheme)
         .sheet(isPresented: $manager.showScanAppsSheet) {
             ScanAppsSheet(manager: manager, scanner: manager.appScanner)
@@ -46,6 +47,10 @@ struct ContentView: View {
         }
         .sheet(isPresented: $manager.showLeakCheckSheet) {
             LeakCheckSheet(vm: manager.leakCheckVM)
+                .preferredColorScheme(manager.themeMode.colorScheme)
+        }
+        .sheet(isPresented: $manager.showCertFinderSheet) {
+            CertFinderSheet(vm: manager.certFinderVM)
                 .preferredColorScheme(manager.themeMode.colorScheme)
         }
         .alert("Reset All Static Routes?", isPresented: $manager.showResetConfirm) {
@@ -78,6 +83,7 @@ struct ContentView: View {
     private var headerCard: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
+                // Row 1: Identity + right-aligned system controls
                 HStack(spacing: 10) {
                     appIconView
                     VStack(alignment: .leading, spacing: 2) {
@@ -86,31 +92,53 @@ struct ContentView: View {
                         Text("Route selected IPs & domains over Wi-Fi or LAN, with custom per-domain DNS & /etc/hosts Split-DNS.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
 
-                    if manager.hasPasswordlessRoute {
-                        HStack(spacing: 4) {
-                            Image(systemName: "lock.open.fill")
-                                .font(.caption2)
-                            Text("No-Password")
-                                .font(.caption.weight(.medium))
+                    HStack(spacing: 6) {
+                        if manager.hasPasswordlessRoute {
+                            HStack(spacing: 4) {
+                                Image(systemName: "lock.open.fill")
+                                    .font(.caption2)
+                                Text("No-Password")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.green.opacity(0.12))
+                            .clipShape(Capsule())
+                        } else {
+                            Button {
+                                manager.enablePasswordlessMode()
+                            } label: {
+                                Label("No-Password", systemImage: "lock.open")
+                            }
+                            .controlSize(.small)
+                            .disabled(manager.isBusy)
                         }
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.green.opacity(0.12))
-                        .clipShape(Capsule())
-                    } else {
+
                         Button {
-                            manager.enablePasswordlessMode()
+                            manager.cycleThemeMode()
                         } label: {
-                            Label("No-Password", systemImage: "lock.open")
+                            Image(systemName: manager.themeMode.iconName)
+                        }
+                        .controlSize(.small)
+                        .help("Theme: \(manager.themeMode.label) (click to switch Light / Dark / Auto)")
+
+                        Button {
+                            manager.refreshNetworkAndStatus()
+                        } label: {
+                            Label("Refresh", systemImage: "arrow.clockwise")
                         }
                         .controlSize(.small)
                         .disabled(manager.isBusy)
                     }
+                }
 
+                // Row 2: Feature buttons that wrap cleanly onto new lines when window narrows
+                WrapLayout(spacing: 6, lineSpacing: 6) {
                     Menu {
                         ForEach(manager.profiles) { profile in
                             Button {
@@ -162,6 +190,14 @@ struct ContentView: View {
                     .help("Test IPv4/IPv6, STUN (WebRTC UDP), DNS leaks, and WHOIS lookup")
 
                     Button {
+                        openWindow(id: "cert-finder")
+                    } label: {
+                        Label("Cert Finder", systemImage: "lock.shield")
+                    }
+                    .controlSize(.small)
+                    .help("Inspect TLS certificate chains, trust/OCSP status, SANs, hashes, and SSL pinning")
+
+                    Button {
                         manager.showScanAppsSheet = true
                     } label: {
                         Label("Scan Apps", systemImage: "app.connected.to.app.below.fill")
@@ -172,22 +208,6 @@ struct ContentView: View {
                     Toggle("DNS List (\(manager.dnsServers.count))", isOn: $manager.showDNSManager)
                         .toggleStyle(.button)
                         .controlSize(.small)
-
-                    Button {
-                        manager.cycleThemeMode()
-                    } label: {
-                        Image(systemName: manager.themeMode.iconName)
-                    }
-                    .controlSize(.small)
-                    .help("Theme: \(manager.themeMode.label) (click to switch Light / Dark / Auto)")
-
-                    Button {
-                        manager.refreshNetworkAndStatus()
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                    .controlSize(.small)
-                    .disabled(manager.isBusy)
                 }
 
                 Divider()
@@ -770,6 +790,49 @@ struct ContentView: View {
         if manager.addDNS(name: manager.newDNSName, ip: manager.newDNSIP) {
             manager.newDNSName = ""
             manager.newDNSIP = ""
+        }
+    }
+}
+
+/// Responsive wrapping flow layout (macOS 13.0+) so header buttons wrap onto new lines cleanly.
+struct WrapLayout: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: maxWidth.isFinite ? maxWidth : x, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

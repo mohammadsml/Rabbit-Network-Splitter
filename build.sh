@@ -18,6 +18,8 @@ SOURCES=(
     Sources/ProfilesSheet.swift
     Sources/LeakCheckManager.swift
     Sources/LeakCheckSheet.swift
+    Sources/CertFinderManager.swift
+    Sources/CertFinderSheet.swift
     Sources/MenuBarPopoverView.swift
     Sources/NetworkManager.swift
     Sources/ContentView.swift

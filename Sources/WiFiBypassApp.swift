@@ -51,13 +51,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        sender.orderOut(nil)
-        NSApp.setActivationPolicy(.accessory)
-        return false
+        if sender.title == "Rabbit Network Splitter" {
+            sender.orderOut(nil)
+            NSApp.setActivationPolicy(.accessory)
+            return false
+        }
+        return true
     }
 
     private func attachWindowDelegate() {
-        if let window = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) {
+        if let window = NSApp.windows.first(where: { $0.title == "Rabbit Network Splitter" && !($0 is NSPanel) }) {
             mainWindow = window
             window.delegate = self
             window.isReleasedWhenClosed = false
@@ -200,5 +203,12 @@ struct WiFiBypassApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
         }
+
+        Window("Certificate Finder", id: "cert-finder") {
+            CertFinderSheet(vm: appDelegate.manager.certFinderVM)
+                .preferredColorScheme(appDelegate.manager.themeMode.colorScheme)
+        }
+        .defaultSize(width: 960, height: 740)
+        .windowResizability(.contentMinSize)
     }
 }
