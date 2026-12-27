@@ -137,8 +137,8 @@ struct ContentView: View {
                     }
                 }
 
-                // Row 2: Feature buttons that wrap cleanly onto new lines when window narrows
-                WrapLayout(spacing: 6, lineSpacing: 6) {
+                // Row 2: Larger, crisp feature buttons with comfortable spacing
+                WrapLayout(spacing: 8, lineSpacing: 8) {
                     Menu {
                         ForEach(manager.profiles) { profile in
                             Button {
@@ -168,51 +168,96 @@ struct ContentView: View {
                             Label("Import Settings (.json)…", systemImage: "square.and.arrow.down")
                         }
                     } label: {
-                        Label(manager.activeProfileName, systemImage: "person.crop.rectangle.stack")
+                        HStack(spacing: 6) {
+                            Image(systemName: "person.crop.rectangle.stack")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(manager.activeProfileName)
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
                     }
-                    .controlSize(.small)
+                    .controlSize(.regular)
                     .help("Switch profile, manage profiles, or export/import settings")
 
                     Button {
                         manager.showGeoIPSheet = true
                     } label: {
-                        Label(manager.geoRules.isEmpty ? "GeoIP" : "GeoIP (\(manager.geoRules.count))", systemImage: "globe")
+                        HStack(spacing: 6) {
+                            Image(systemName: "globe")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(manager.geoRules.isEmpty ? "GeoIP" : "GeoIP (\(manager.geoRules.count))")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
                     }
-                    .controlSize(.small)
+                    .controlSize(.regular)
                     .help("Bypass all IP ranges of selected countries (Iran, China, Russia, etc.)")
 
                     Button {
                         manager.showLeakCheckSheet = true
                     } label: {
-                        Label("Leak Check", systemImage: "shield.lefthalf.filled")
+                        HStack(spacing: 6) {
+                            Image(systemName: "shield.lefthalf.filled")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Leak Check")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
                     }
-                    .controlSize(.small)
+                    .controlSize(.regular)
                     .help("Test IPv4/IPv6, STUN (WebRTC UDP), DNS leaks, and WHOIS lookup")
 
                     Button {
                         openWindow(id: "cert-finder")
                     } label: {
-                        Label("Cert Finder", systemImage: "lock.shield")
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock.shield")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Cert Finder")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
                     }
-                    .controlSize(.small)
+                    .controlSize(.regular)
                     .help("Inspect TLS certificate chains, trust/OCSP status, SANs, hashes, and SSL pinning")
 
                     Button {
                         manager.showScanAppsSheet = true
                     } label: {
-                        Label("Scan Apps", systemImage: "app.connected.to.app.below.fill")
+                        HStack(spacing: 6) {
+                            Image(systemName: "app.connected.to.app.below.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("Scan Apps")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
                     }
-                    .controlSize(.small)
+                    .controlSize(.regular)
                     .help("Scan running macOS apps and import their active IPv4 connections")
 
-                    Toggle("DNS List (\(manager.dnsServers.count))", isOn: $manager.showDNSManager)
-                        .toggleStyle(.button)
-                        .controlSize(.small)
+                    Toggle(isOn: $manager.showDNSManager) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "server.rack")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("DNS List (\(manager.dnsServers.count))")
+                                .font(.system(size: 12.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                    }
+                    .toggleStyle(.button)
+                    .controlSize(.regular)
                 }
+                .padding(.top, 4)
 
                 Divider()
 
-                HStack(spacing: 20) {
+                HStack(spacing: 16) {
                     endpointView(
                         option: .wifi,
                         endpoint: manager.wifiEndpoint,
@@ -228,6 +273,42 @@ struct ContentView: View {
                         manualGW: $manager.manualLANGateway
                     )
 
+                    Divider()
+                        .frame(height: 22)
+
+                    // Public / VPN Exit IP with Country Flag
+                    if let pub = manager.headerPublicIP {
+                        let isVPN = !manager.headerVPNInterface.isEmpty
+                        HStack(spacing: 6) {
+                            Image(systemName: isVPN ? "lock.fill" : "network")
+                                .font(.caption)
+                                .foregroundStyle(isVPN ? .green : .orange)
+                            Text(isVPN ? "VPN (\(manager.headerVPNInterface)):" : "Public IP:")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            Text("\(pub.flag) \(pub.ip)")
+                                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                .textSelection(.enabled)
+                            if !pub.countryCode.isEmpty {
+                                Text(pub.countryCode.uppercased())
+                                    .font(.caption2.weight(.bold))
+                                    .foregroundStyle(isVPN ? .green : .secondary)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1)
+                                    .background((isVPN ? Color.green : Color.secondary).opacity(0.14))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .help(pub.locationText + (pub.asnOrgText.isEmpty ? "" : " • \(pub.asnOrgText)"))
+                    } else if manager.headerLoadingIP {
+                        HStack(spacing: 5) {
+                            ProgressView().controlSize(.mini)
+                            Text("Checking IP…")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
                     Spacer()
 
                     Toggle("Manual GW", isOn: $manager.useManualGateways)
@@ -236,7 +317,7 @@ struct ContentView: View {
                 }
                 .font(.callout)
             }
-            .padding(6)
+            .padding(8)
         }
     }
 
@@ -260,20 +341,42 @@ struct ContentView: View {
     private func endpointView(option: RouteInterfaceOption, endpoint: NetworkEndpoint?, manualGW: Binding<String>) -> some View {
         let detected = endpoint?.gateway ?? ""
         let dev = endpoint?.device ?? "—"
-        return HStack(spacing: 6) {
-            Image(systemName: option.iconName)
-                .foregroundStyle(detected.isEmpty ? .orange : .green)
-            Text("\(option.label) (\(dev)):")
-                .foregroundStyle(.secondary)
-            if manager.useManualGateways {
-                TextField("Gateway IP", text: manualGW)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(width: 118)
-            } else {
-                Text(detected.isEmpty ? "Not detected" : detected)
-                    .font(.system(.callout, design: .monospaced))
-                    .foregroundStyle(detected.isEmpty ? .red : .primary)
+        let pub = option == .wifi ? manager.wifiPublicIP : manager.lanPublicIP
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Image(systemName: option.iconName)
+                    .foregroundStyle(detected.isEmpty ? .orange : .green)
+                Text("\(option.label) (\(dev)):")
+                    .foregroundStyle(.secondary)
+                if manager.useManualGateways {
+                    TextField("Gateway IP", text: manualGW)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(width: 118)
+                } else {
+                    Text(detected.isEmpty ? "Not detected" : detected)
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(detected.isEmpty ? .red : .primary)
+                }
+            }
+            if let pub {
+                HStack(spacing: 4) {
+                    Text("↳ \(pub.flag) \(pub.ip)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                    if !pub.countryCode.isEmpty {
+                        Text(pub.countryCode.uppercased())
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 0.5)
+                            .background(Color.secondary.opacity(0.14))
+                            .clipShape(Capsule())
+                    }
+                }
+                .padding(.leading, 22)
+                .help("\(option.label) Public IP • \(pub.locationText)")
             }
         }
     }
@@ -466,7 +569,15 @@ struct ContentView: View {
                                     Text(rule.target)
                                         .font(.system(.body, design: .monospaced))
                                         .foregroundStyle(rule.isEnabled ? .primary : .secondary)
-                                    if rule.isWildcardDomain {
+                                    if rule.isAppRule {
+                                        Text("App")
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(Color.indigo.opacity(0.22))
+                                            .foregroundStyle(isDark ? Color(red: 0.68, green: 0.72, blue: 1.0) : Color.indigo)
+                                            .clipShape(Capsule())
+                                    } else if rule.isWildcardDomain {
                                         Text("Wildcard DNS")
                                             .font(.caption2.weight(.medium))
                                             .padding(.horizontal, 5)
@@ -484,7 +595,11 @@ struct ContentView: View {
                                             .clipShape(Capsule())
                                     }
                                 }
-                                if rule.isWildcardDomain {
+                                if rule.isAppRule {
+                                    Text("→ \(rule.resolvedIPs.count) IP(s) tracked (old + live)")
+                                        .font(.system(.caption2, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                } else if rule.isWildcardDomain {
                                     let suffix = rule.wildcardSuffix ?? ""
                                     if let dns = manager.dnsServer(for: rule.dnsServerID) {
                                         Text("→ /etc/resolver/\(suffix) (\(dns.ip)) • DNS only (use GeoIP to bypass traffic)")
@@ -507,8 +622,9 @@ struct ContentView: View {
                                 }
                             }
 
-                            Spacer()
+                            Spacer(minLength: 8)
 
+                            // Fixed column: VPN Toggle
                             HStack(spacing: 4) {
                                 Text("VPN")
                                     .font(.caption2.weight(.medium))
@@ -521,79 +637,130 @@ struct ContentView: View {
                                 .toggleStyle(.switch)
                                 .controlSize(.mini)
                             }
-                            .fixedSize()
+                            .frame(width: 62, alignment: .trailing)
                             .help("ON: route through VPN (disables custom DNS & bypass). OFF: bypass VPN via Wi-Fi/LAN.")
 
-                            if rule.isWildcardDomain {
-                                Picker("", selection: Binding(
-                                    get: { rule.dnsServerID },
-                                    set: { manager.setRuleDNS(ruleID: rule.id, dnsID: $0) }
-                                )) {
-                                    Text("Select DNS").tag(UUID?.none)
-                                    ForEach(manager.dnsServers) { server in
-                                        Text(server.name).tag(UUID?.some(server.id))
-                                    }
-                                }
-                                .labelsHidden()
-                                .frame(width: 126)
-                                .disabled(rule.useVPN)
-                                .opacity(rule.useVPN ? 0.45 : 1.0)
-                                .help("DNS server written to /etc/resolver/\(rule.wildcardSuffix ?? "")")
-                            } else if rule.isDomain {
-                                Picker("", selection: Binding(
-                                    get: { rule.dnsServerID },
-                                    set: { manager.setRuleDNS(ruleID: rule.id, dnsID: $0) }
-                                )) {
-                                    Text("System").tag(UUID?.none)
-                                    ForEach(manager.dnsServers) { server in
-                                        Text(server.name).tag(UUID?.some(server.id))
-                                    }
-                                }
-                                .labelsHidden()
-                                .frame(width: 122)
-                                .disabled(rule.useVPN)
-                                .opacity(rule.useVPN ? 0.45 : 1.0)
-                                .help("Select which DNS resolves this domain")
-
-                                Toggle("hosts", isOn: Binding(
-                                    get: { rule.syncHosts },
-                                    set: { manager.setRuleSyncHosts(ruleID: rule.id, enabled: $0) }
+                            // Fixed column: Kill Switch Toggle (matches VPN switch)
+                            HStack(spacing: 4) {
+                                Text("KS")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(rule.killSwitch ? (manager.killSwitchEnabled ? .red : .orange) : .secondary)
+                                Toggle("", isOn: Binding(
+                                    get: { rule.killSwitch },
+                                    set: { manager.setRuleKillSwitch(ruleID: rule.id, enabled: $0) }
                                 ))
-                                .toggleStyle(.checkbox)
-                                .font(.caption2)
-                                .disabled(rule.useVPN)
-                                .opacity(rule.useVPN ? 0.45 : 1.0)
-                                .help("Write resolved IP into /etc/hosts so browsers bypass ExpressVPN DNS")
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.mini)
+                                .tint(manager.killSwitchEnabled ? .red : .orange)
+                            }
+                            .frame(width: 56, alignment: .trailing)
+                            .disabled(rule.isWildcardDomain)
+                            .opacity(rule.isWildcardDomain ? 0.35 : 1.0)
+                            .help("Kill Switch: block this target if its assigned route drops so it won't leak onto another interface.")
 
-                                Button {
-                                    manager.resolveDomainRule(id: rule.id)
-                                } label: {
-                                    Image(systemName: "arrow.triangle.2.circlepath")
+                            // Fixed column: DNS / hosts / re-resolve (always occupies exact same width)
+                            HStack(spacing: 6) {
+                                if rule.isWildcardDomain {
+                                    Picker("", selection: Binding(
+                                        get: { rule.dnsServerID },
+                                        set: { manager.setRuleDNS(ruleID: rule.id, dnsID: $0) }
+                                    )) {
+                                        Text("Select DNS").tag(UUID?.none)
+                                        ForEach(manager.dnsServers) { server in
+                                            Text(server.name).tag(UUID?.some(server.id))
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 122)
+                                    .disabled(rule.useVPN)
+                                    .opacity(rule.useVPN ? 0.45 : 1.0)
+                                    .help("DNS server written to /etc/resolver/\(rule.wildcardSuffix ?? "")")
+                                    Spacer(minLength: 0)
+                                } else if rule.isDomain {
+                                    Picker("", selection: Binding(
+                                        get: { rule.dnsServerID },
+                                        set: { manager.setRuleDNS(ruleID: rule.id, dnsID: $0) }
+                                    )) {
+                                        Text("System").tag(UUID?.none)
+                                        ForEach(manager.dnsServers) { server in
+                                            Text(server.name).tag(UUID?.some(server.id))
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 122)
+                                    .disabled(rule.useVPN)
+                                    .opacity(rule.useVPN ? 0.45 : 1.0)
+                                    .help("Select which DNS resolves this domain")
+
+                                    Toggle("hosts", isOn: Binding(
+                                        get: { rule.syncHosts },
+                                        set: { manager.setRuleSyncHosts(ruleID: rule.id, enabled: $0) }
+                                    ))
+                                    .toggleStyle(.checkbox)
+                                    .font(.caption2)
+                                    .disabled(rule.useVPN)
+                                    .opacity(rule.useVPN ? 0.45 : 1.0)
+                                    .help("Write resolved IP into /etc/hosts so browsers bypass VPN DNS")
+
+                                    Button {
+                                        manager.resolveDomainRule(id: rule.id)
+                                    } label: {
+                                        Image(systemName: "arrow.triangle.2.circlepath")
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(rule.useVPN)
+                                    .opacity(rule.useVPN ? 0.35 : 1.0)
+                                    .help("Re-resolve domain DNS now")
+                                } else if rule.isAppRule {
+                                    Button {
+                                        manager.refreshAppRule(id: rule.id)
+                                    } label: {
+                                        Label("Sync IPs", systemImage: "arrow.triangle.2.circlepath")
+                                            .font(.caption2)
+                                    }
+                                    .controlSize(.mini)
+                                    .disabled(rule.useVPN)
+                                    .help("Scan live traffic of this app and merge newly discovered IPs")
+                                    Spacer(minLength: 0)
+                                } else {
+                                    Text("—")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                        .frame(maxWidth: .infinity, alignment: .center)
+                                }
+                            }
+                            .frame(width: 210, alignment: .leading)
+
+                            // Fixed column: Route (Wi-Fi / LAN)
+                            Group {
+                                if !rule.isWildcardDomain {
+                                    Picker("", selection: Binding(
+                                        get: { rule.routeVia },
+                                        set: { manager.setRouteVia(ruleID: rule.id, option: $0) }
+                                    )) {
+                                        ForEach(RouteInterfaceOption.allCases) { option in
+                                            Text(option.label).tag(option)
+                                        }
+                                    }
+                                    .pickerStyle(.segmented)
+                                    .frame(width: 98)
+                                    .disabled(rule.useVPN)
+                                    .opacity(rule.useVPN ? 0.45 : 1.0)
+                                } else {
+                                    Text("DNS only")
+                                        .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
-                                .buttonStyle(.plain)
-                                .disabled(rule.useVPN)
-                                .opacity(rule.useVPN ? 0.35 : 1.0)
-                                .help("Re-resolve domain DNS now")
                             }
+                            .frame(width: 98, alignment: .center)
 
-                            if !rule.isWildcardDomain {
-                                Picker("", selection: Binding(
-                                    get: { rule.routeVia },
-                                    set: { manager.setRouteVia(ruleID: rule.id, option: $0) }
-                                )) {
-                                    ForEach(RouteInterfaceOption.allCases) { option in
-                                        Text(option.label).tag(option)
-                                    }
-                                }
-                                .pickerStyle(.segmented)
-                                .frame(width: 98)
-                                .disabled(rule.useVPN)
-                                .opacity(rule.useVPN ? 0.45 : 1.0)
-                            }
-
+                            // Fixed column: Status badge
                             statusBadge(isActive: rule.isActive, desc: rule.actualRouteDesc, useVPN: rule.useVPN)
+                                .frame(width: 112, alignment: .trailing)
 
+                            // Fixed column: Delete
                             Button(role: .destructive) {
                                 manager.deleteRule(rule)
                             } label: {
@@ -601,6 +768,7 @@ struct ContentView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
+                            .frame(width: 22, alignment: .center)
                             .help("Remove from list")
                         }
                         .padding(.vertical, 3)
@@ -663,16 +831,30 @@ struct ContentView: View {
             .help("Automatically apply routes & DNS whenever you toggle VPN, Wi-Fi/LAN, DNS, or switch profiles (requires No-Password mode)")
 
             Button {
+                manager.setMasterKillSwitch(!manager.killSwitchEnabled)
+            } label: {
+                Label(
+                    manager.killSwitchRuleCount > 0 ? "Kill Switch (\(manager.killSwitchRuleCount))" : "Kill Switch",
+                    systemImage: manager.killSwitchEnabled ? "lock.shield.fill" : "lock.shield"
+                )
+            }
+            .tint(manager.killSwitchEnabled ? .red : .secondary)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(manager.isBusy)
+            .help("Master toggle: enforce macOS pf firewall Kill Switch on all locked rules")
+
+            Button {
                 manager.removeRuleRoutes()
             } label: {
-                Label("Remove Rules", systemImage: "minus.circle")
+                Label("Remove", systemImage: "minus.circle")
             }
             .disabled(manager.isBusy || manager.rules.isEmpty)
 
             Button(role: .destructive) {
                 manager.showResetConfirm = true
             } label: {
-                Label("Reset Routes (\(manager.staticRouteCount))", systemImage: "arrow.counterclockwise")
+                Label("Reset (\(manager.staticRouteCount))", systemImage: "arrow.counterclockwise")
             }
             .disabled(manager.isBusy || manager.staticRouteCount == 0)
 
@@ -685,9 +867,13 @@ struct ContentView: View {
 
             Spacer()
 
-            Toggle("Logs", isOn: $manager.showLogs)
-                .toggleStyle(.button)
-                .controlSize(.small)
+            Button {
+                openWindow(id: "traffic-logs")
+            } label: {
+                Label("Logs", systemImage: "arrow.triangle.branch")
+            }
+            .controlSize(.small)
+            .help("Open live OS traffic flow & app activity logs window")
         }
     }
 

@@ -50,8 +50,19 @@ final class NetworkManager: ObservableObject {
     @Published var showCertFinderSheet: Bool = false
     @Published var hasPasswordlessRoute: Bool = false
     @Published var autoApply: Bool = false
+    @Published var killSwitchEnabled: Bool = UserDefaults.standard.bool(forKey: "killSwitchEnabled")
+    @Published var headerPublicIP: IPIdentityInfo? = nil
+    @Published var wifiPublicIP: IPIdentityInfo? = nil
+    @Published var lanPublicIP: IPIdentityInfo? = nil
+    @Published var headerVPNInterface: String = ""
+    @Published var headerLoadingIP: Bool = false
     @Published var themeMode: AppThemeMode = .light
 
+    var killSwitchRuleCount: Int {
+        rules.filter { $0.isEnabled && $0.killSwitch && !$0.isWildcardDomain }.count
+    }
+
+    private var lastAppliedPFLines: [String] = []
     private var autoApplyTask: Task<Void, Never>? = nil
 
     // Serverless GitHub update checker
@@ -67,6 +78,7 @@ final class NetworkManager: ObservableObject {
     let appScanner = AppScanner()
     let leakCheckVM = LeakCheckViewModel()
     let certFinderVM = CertFinderViewModel()
+    let trafficLogVM = TrafficLogViewModel()
     let store = RuleStore()
     nonisolated static let hostsBeginMarker = "# BEGIN WiFiBypass"
     nonisolated static let hostsEndMarker = "# END WiFiBypass"
@@ -905,6 +917,61 @@ final class NetworkManager: ObservableObject {
 
         syncAutoInterfaceDNS()
         refreshRouteStatuses()
+        refreshHeaderPublicIP()
+    }
+
+    func refreshHeaderPublicIP() {
+        guard !headerLoadingIP else { return }
+        headerLoadingIP = true
+        let wifiDev = wifiEndpoint?.device ?? ""
+        let lanDev = lanEndpoint?.device ?? ""
+        Task {
+            let exitInfo = await Task.detached(priority: .utility) {
+                LeakCheckProbes.detectInternetExit()
+            }.value
+            self.headerVPNInterface = exitInfo.isVPN ? exitInfo.dev : ""
+
+            async let defaultIPTask = LeakCheckProbes.fetchPublicIPv4()
+            async let wifiIPTask = Self.fetchDirectPublicIP(interface: wifiDev)
+            async let lanIPTask = Self.fetchDirectPublicIP(interface: lanDev)
+
+            if let ip = await defaultIPTask {
+                self.headerPublicIP = await LeakCheckProbes.geolocateIP(ip) ?? IPIdentityInfo(ip: ip)
+            }
+            if let wip = await wifiIPTask {
+                self.wifiPublicIP = await LeakCheckProbes.geolocateIP(wip) ?? IPIdentityInfo(ip: wip)
+            } else {
+                self.wifiPublicIP = nil
+            }
+            if let lip = await lanIPTask {
+                self.lanPublicIP = await LeakCheckProbes.geolocateIP(lip) ?? IPIdentityInfo(ip: lip)
+            } else {
+                self.lanPublicIP = nil
+            }
+            self.headerLoadingIP = false
+        }
+    }
+
+    nonisolated private static func fetchDirectPublicIP(interface: String) async -> String? {
+        guard !interface.isEmpty else { return nil }
+        return await Task.detached(priority: .utility) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+            proc.arguments = ["--interface", interface, "-4", "-s", "--max-time", "4", "https://api.ipify.org"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
+            do {
+                try proc.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 else { return nil }
+                let ip = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return IPValidator.isValidIPv4(ip) ? ip : nil
+            } catch {
+                return nil
+            }
+        }.value
     }
 
     func refreshRouteStatuses() {
@@ -1188,13 +1255,32 @@ final class NetworkManager: ObservableObject {
         wifiEndpoint = detected.wifi
         lanEndpoint = detected.lan
         syncAutoInterfaceDNS()
-        let enabledDomains = rules.filter { $0.isEnabled && !$0.useVPN && $0.isDomain }.map { rule -> (UUID, String, String?, String) in
-            let server = dnsServer(for: rule.dnsServerID)
+        let enabledDomains = rules.filter {
+            $0.isEnabled
+            && (!$0.useVPN || $0.killSwitch)
+            && $0.isDomain
+            && !($0.isActive && !$0.resolvedIPs.isEmpty)
+        }.map { rule -> (UUID, String, String?, String) in
+            let server = rule.useVPN ? nil : dnsServer(for: rule.dnsServerID)
             return (rule.id, rule.target, server?.ip, server?.displayLabel ?? "System DNS")
         }
+        let enabledAppRules = rules.filter { $0.isEnabled && !$0.useVPN && $0.isAppRule }.map { ($0.id, $0.appName ?? $0.target) }
         log("Applying enabled routes & DNS resolvers...")
 
         Task {
+            if !enabledAppRules.isEmpty {
+                for (id, appName) in enabledAppRules {
+                    let liveIPs = await Task.detached(priority: .userInitiated) {
+                        AppScanner.fetchIPs(forAppName: appName)
+                    }.value
+                    if let idx = rules.firstIndex(where: { $0.id == id }) {
+                        let merged = Array(Set(rules[idx].resolvedIPs).union(liveIPs)).sorted()
+                        rules[idx].resolvedIPs = merged
+                        log("App rule \"\(appName)\": \(merged.count) IP(s) tracked (+\(liveIPs.count) live)")
+                    }
+                }
+                saveRules()
+            }
             if !enabledDomains.isEmpty {
                 for (id, domain, dnsIP, dnsLabel) in enabledDomains {
                     let ips = await Task.detached(priority: .userInitiated) {
@@ -1212,11 +1298,16 @@ final class NetworkManager: ObservableObject {
                 saveRules()
             }
 
-            let built = buildApplyRouteCommands(rules: rules)
+            let pendingRules = rules.filter { !$0.isActive || $0.isAppRule }
+            let skippedCount = rules.filter { $0.isEnabled && $0.isActive && !$0.isAppRule }.count
+            if skippedCount > 0 {
+                log("Skipped \(skippedCount) already-active route(s).")
+            }
+            let built = buildApplyRouteCommands(rules: pendingRules)
             let hostEntries = buildDesiredHostsEntries(rules: rules)
             let resolvers = buildDesiredResolvers(rules: rules)
 
-            guard !built.commands.isEmpty || !hostEntries.isEmpty || !resolvers.isEmpty else {
+            guard !built.commands.isEmpty || !hostEntries.isEmpty || !resolvers.isEmpty || skippedCount > 0 else {
                 isBusy = false
                 lastError = built.errors.isEmpty
                     ? "No valid IPs or custom DNS resolvers found to apply (select a DNS server for wildcard rules)."
@@ -1264,9 +1355,139 @@ final class NetworkManager: ObservableObject {
                 }
                 hasPasswordlessRoute = Self.checkPasswordlessRoute()
                 refreshRouteStatuses()
+                if killSwitchEnabled {
+                    syncKillSwitch()
+                }
             }
 
             isBusy = false
+        }
+    }
+
+    func setRuleKillSwitch(ruleID: UUID, enabled: Bool) {
+        guard let idx = rules.firstIndex(where: { $0.id == ruleID }) else { return }
+        rules[idx].killSwitch = enabled
+        saveRules()
+        log("\(rules[idx].target): Kill Switch \(enabled ? "locked" : "unlocked")")
+        if enabled && !killSwitchEnabled {
+            killSwitchEnabled = true
+            UserDefaults.standard.set(true, forKey: "killSwitchEnabled")
+            log("Master Kill Switch auto-enabled.")
+        }
+        if enabled && rules[idx].isDomain && rules[idx].resolvedIPs.isEmpty {
+            let domain = rules[idx].target
+            let dnsIP = rules[idx].useVPN ? nil : dnsServer(for: rules[idx].dnsServerID)?.ip
+            Task {
+                let ips = await Task.detached(priority: .userInitiated) {
+                    Self.resolveIPv4(domain: domain, dnsIP: dnsIP)
+                }.value
+                if let cIdx = rules.firstIndex(where: { $0.id == ruleID }), !ips.isEmpty {
+                    rules[cIdx].resolvedIPs = ips
+                    saveRules()
+                    log("Resolved \(domain) for Kill Switch -> \(ips.joined(separator: ", "))")
+                }
+                if killSwitchEnabled {
+                    syncKillSwitch()
+                }
+            }
+            return
+        }
+        if killSwitchEnabled {
+            syncKillSwitch()
+        }
+    }
+
+    func setMasterKillSwitch(_ enabled: Bool) {
+        killSwitchEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "killSwitchEnabled")
+        log("Master Kill Switch turned \(enabled ? "ON" : "OFF")")
+        syncKillSwitch()
+    }
+
+    func syncKillSwitch(force: Bool = false) {
+        let shouldBlock = killSwitchEnabled
+        let pfLines = shouldBlock
+            ? KillSwitchManager.buildRules(
+                rules: rules,
+                wifiDevice: wifiEndpoint?.device,
+                lanDevice: lanEndpoint?.device
+            )
+            : []
+
+        if !force && pfLines == lastAppliedPFLines {
+            log("Kill Switch unchanged — skipped pfctl (no password prompt).")
+            return
+        }
+
+        let targetLines = pfLines
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                targetLines.isEmpty ? KillSwitchManager.clear() : KillSwitchManager.apply(lines: targetLines)
+            }.value
+            switch result {
+            case .success:
+                self.lastAppliedPFLines = targetLines
+                if targetLines.isEmpty {
+                    log("Kill Switch cleared (pf anchor com.rabbit.killswitch flushed).")
+                } else {
+                    log("Kill Switch applied (\(targetLines.count) pf rule(s) in com.rabbit.killswitch).")
+                }
+            case .failure(let err):
+                lastError = "Kill Switch error: \(err.localizedDescription)"
+                log("Kill Switch error: \(err.localizedDescription)")
+            }
+        }
+    }
+
+    func addOrUpdateAppRule(appName: String, initialIPs: [String], routeVia: RouteInterfaceOption) {
+        let clean = appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if let idx = rules.firstIndex(where: { ($0.appName ?? "").caseInsensitiveCompare(clean) == .orderedSame }) {
+            let merged = Array(Set(rules[idx].resolvedIPs).union(initialIPs)).sorted()
+            rules[idx].resolvedIPs = merged
+            rules[idx].routeVia = routeVia
+            rules[idx].isEnabled = true
+            rules[idx].useVPN = false
+            saveRules()
+            log("Updated App rule \"\(clean)\" (\(merged.count) IP(s) tracked via \(routeVia.label))")
+        } else {
+            let rule = RouteRule(
+                target: clean,
+                note: "All app traffic",
+                isEnabled: true,
+                useVPN: false,
+                routeVia: routeVia,
+                dnsServerID: nil,
+                syncHosts: false,
+                resolvedIPs: Array(Set(initialIPs)).sorted(),
+                appName: clean
+            )
+            rules.append(rule)
+            saveRules()
+            log("Added App rule \"\(clean)\" (\(rule.resolvedIPs.count) IP(s) tracked via \(routeVia.label))")
+        }
+        refreshRouteStatuses()
+        scheduleAutoApply()
+    }
+
+    func refreshAppRule(id: UUID) {
+        guard let idx = rules.firstIndex(where: { $0.id == id }),
+              let appName = rules[idx].appName else { return }
+        Task {
+            let liveIPs = await Task.detached(priority: .userInitiated) {
+                AppScanner.fetchIPs(forAppName: appName)
+            }.value
+            if let currentIdx = rules.firstIndex(where: { $0.id == id }) {
+                let merged = Array(Set(rules[currentIdx].resolvedIPs).union(liveIPs)).sorted()
+                let added = merged.count - rules[currentIdx].resolvedIPs.count
+                rules[currentIdx].resolvedIPs = merged
+                saveRules()
+                refreshRouteStatuses()
+                log("Synced App rule \"\(appName)\": \(merged.count) IP(s) total (+\(max(0, added)) new)")
+                if added > 0 {
+                    scheduleAutoApply()
+                }
+            }
         }
     }
 

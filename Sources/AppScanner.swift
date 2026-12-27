@@ -189,79 +189,188 @@ final class AppScanner: ObservableObject {
         }
     }
 
+    nonisolated private static func resolveAppOwners() -> (
+        byPID: [Int32: (name: String, bundleID: String?, ownerPID: Int32)],
+        appNames: [String: (ownerPID: Int32, bundleID: String?)]
+    ) {
+        var guiByPID: [Int32: (name: String, bundleID: String?)] = [:]
+        var appNames: [String: (ownerPID: Int32, bundleID: String?)] = [:]
+        for app in NSWorkspace.shared.runningApplications {
+            if let name = app.localizedName, !name.isEmpty {
+                guiByPID[app.processIdentifier] = (name, app.bundleIdentifier)
+                appNames[name.lowercased()] = (app.processIdentifier, app.bundleIdentifier)
+            }
+        }
+
+        let (_, psOut) = runProcess("/bin/ps", arguments: ["-axo", "pid=,ppid=,comm="])
+        var parentMap: [Int32: Int32] = [:]
+        var pathMap: [Int32: String] = [:]
+        for raw in psOut.components(separatedBy: "\n") {
+            let t = raw.trimmingCharacters(in: .whitespaces)
+            guard !t.isEmpty else { continue }
+            let parts = t.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
+            guard parts.count >= 3, let pid = Int32(parts[0]), let ppid = Int32(parts[1]) else { continue }
+            parentMap[pid] = ppid
+            pathMap[pid] = String(parts[2])
+        }
+
+        var resolved: [Int32: (name: String, bundleID: String?, ownerPID: Int32)] = [:]
+        func appNameFromPath(_ path: String) -> String? {
+            guard let appRange = path.range(of: ".app/") else { return nil }
+            let prefix = path[..<appRange.lowerBound]
+            guard let lastSlash = prefix.lastIndex(of: "/") else { return String(prefix) }
+            let name = String(prefix[prefix.index(after: lastSlash)...])
+            return name.isEmpty ? nil : name
+        }
+
+        for (pid, path) in pathMap {
+            if let gui = guiByPID[pid] {
+                resolved[pid] = (gui.name, gui.bundleID, pid)
+                continue
+            }
+            if let bundleName = appNameFromPath(path) {
+                let matched = appNames[bundleName.lowercased()]
+                resolved[pid] = (bundleName, matched?.bundleID, matched?.ownerPID ?? pid)
+                continue
+            }
+            // Walk up parent chain to find a GUI app or .app bundle owner
+            var cur = parentMap[pid] ?? 0
+            var depth = 0
+            var found: (name: String, bundleID: String?, ownerPID: Int32)? = nil
+            while cur > 1 && depth < 12 {
+                if let gui = guiByPID[cur] {
+                    found = (gui.name, gui.bundleID, cur)
+                    break
+                }
+                if let pPath = pathMap[cur], let bundleName = appNameFromPath(pPath) {
+                    let matched = appNames[bundleName.lowercased()]
+                    found = (bundleName, matched?.bundleID, matched?.ownerPID ?? cur)
+                    break
+                }
+                cur = parentMap[cur] ?? 0
+                depth += 1
+            }
+            if let found {
+                resolved[pid] = found
+            }
+        }
+        return (resolved, appNames)
+    }
+
+    nonisolated static func fetchIPs(forAppName targetAppName: String) -> [String] {
+        let needle = targetAppName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return [] }
+        let (status, output) = runProcess("/usr/sbin/lsof", arguments: ["-i4", "-n", "-P", "-sTCP:ESTABLISHED", "-Fpcn"])
+        guard status == 0 || !output.isEmpty else { return [] }
+
+        let (owners, _) = resolveAppOwners()
+        var seen = Set<String>()
+        var ips: [String] = []
+        var curPID: Int32 = 0
+        var curCmd = ""
+
+        for rawLine in output.components(separatedBy: "\n") {
+            guard let prefix = rawLine.first else { continue }
+            let val = String(rawLine.dropFirst())
+            switch prefix {
+            case "p":
+                curPID = Int32(val) ?? 0
+            case "c":
+                curCmd = val.replacingOccurrences(of: "\\x20", with: " ")
+            case "n":
+                let name = (owners[curPID]?.name ?? curCmd).lowercased()
+                guard name == needle else { continue }
+                guard let arrowRange = val.range(of: "->") else { continue }
+                let remotePart = String(val[arrowRange.upperBound...])
+                guard let colon = remotePart.lastIndex(of: ":") else { continue }
+                let remoteIP = String(remotePart[..<colon])
+                guard IPValidator.isValidIPv4(remoteIP) else { continue }
+                if remoteIP.hasPrefix("127.") || remoteIP.hasPrefix("0.") || remoteIP.hasPrefix("169.254.") { continue }
+                if !seen.contains(remoteIP) {
+                    seen.insert(remoteIP)
+                    ips.append(remoteIP)
+                }
+            default:
+                break
+            }
+        }
+        return ips.sorted()
+    }
+
     nonisolated private static func runLsofScan(wifiDevice: String?, lanDevice: String?) -> Result<[ScannedApp], NSError> {
-        let (status, output) = runProcess("/usr/sbin/lsof", arguments: ["-i4", "-n", "-P", "-sTCP:ESTABLISHED"])
+        let (status, output) = runProcess("/usr/sbin/lsof", arguments: ["-i4", "-n", "-P", "-sTCP:ESTABLISHED", "-Fpcn"])
         guard status == 0 || !output.isEmpty else {
             return .failure(NSError(domain: "AppScanner", code: Int(status), userInfo: [
                 NSLocalizedDescriptionKey: "No active IPv4 TCP connections found."
             ]))
         }
 
-        // Build map of pid -> (name, bundleID) from running GUI apps for friendly names
-        var friendlyByPID: [Int32: (String, String?)] = [:]
-        for app in NSWorkspace.shared.runningApplications {
-            if let name = app.localizedName, !name.isEmpty {
-                friendlyByPID[app.processIdentifier] = (name, app.bundleIdentifier)
-            }
-        }
-
-        // Regex-like manual parsing of lsof NAME column: `localIP:localPort->remoteIP:remotePort (ESTABLISHED)`
-        var grouped: [Int32: (name: String, bundleID: String?, conns: [AppConnection], seen: Set<String>)] = [:]
+        let (owners, _) = resolveAppOwners()
+        var grouped: [String: (ownerPID: Int32, name: String, bundleID: String?, conns: [AppConnection], seen: Set<String>)] = [:]
         var routeCache: [String: (String, Bool)] = [:]
 
-        for line in output.components(separatedBy: "\n").dropFirst() {
-            let cols = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-            guard cols.count >= 9 else { continue }
-            guard let pid = Int32(cols[1]) else { continue }
+        var curPID: Int32 = 0
+        var curCmd = "Unknown"
 
-            let proto = cols[7]
-            guard let arrowRange = cols[8].range(of: "->") else { continue }
-            let remotePart = String(cols[8][arrowRange.upperBound...])
-            let remotePieces = remotePart.split(separator: ":")
-            guard remotePieces.count >= 2 else { continue }
+        for rawLine in output.components(separatedBy: "\n") {
+            guard let prefix = rawLine.first else { continue }
+            let val = String(rawLine.dropFirst())
+            switch prefix {
+            case "p":
+                curPID = Int32(val) ?? 0
+            case "c":
+                curCmd = val.replacingOccurrences(of: "\\x20", with: " ")
+            case "n":
+                guard let arrowRange = val.range(of: "->") else { continue }
+                let remotePart = String(val[arrowRange.upperBound...])
+                guard let colon = remotePart.lastIndex(of: ":") else { continue }
+                let remoteIP = String(remotePart[..<colon])
+                let remotePort = String(remotePart[remotePart.index(after: colon)...])
+                guard IPValidator.isValidIPv4(remoteIP) else { continue }
+                if remoteIP.hasPrefix("127.") || remoteIP.hasPrefix("0.") || remoteIP.hasPrefix("169.254.") {
+                    continue
+                }
 
-            let remoteIP = String(remotePieces[0])
-            let remotePort = String(remotePieces[1])
-            guard IPValidator.isValidIPv4(remoteIP) else { continue }
-            // Skip loopback & link-local & unspecified
-            if remoteIP.hasPrefix("127.") || remoteIP.hasPrefix("0.") || remoteIP.hasPrefix("169.254.") {
-                continue
+                let owner = owners[curPID]
+                let displayName = owner?.name ?? curCmd
+                let bundleID = owner?.bundleID
+                let ownerPID = owner?.ownerPID ?? curPID
+                let groupKey = owner != nil ? "app:\(displayName.lowercased())" : "pid:\(curPID)"
+
+                let connKey = "\(remoteIP):\(remotePort)"
+                if grouped[groupKey] == nil {
+                    grouped[groupKey] = (ownerPID, displayName, bundleID, [], Set<String>())
+                }
+                if grouped[groupKey]!.seen.contains(connKey) { continue }
+                grouped[groupKey]!.seen.insert(connKey)
+
+                let routeInfo: (String, Bool)
+                if let cached = routeCache[remoteIP] {
+                    routeInfo = cached
+                } else {
+                    routeInfo = inspectRouteBadge(ip: remoteIP, wifiDevice: wifiDevice, lanDevice: lanDevice)
+                    routeCache[remoteIP] = routeInfo
+                }
+
+                let conn = AppConnection(
+                    ip: remoteIP,
+                    port: remotePort,
+                    proto: "TCP",
+                    state: "ESTABLISHED",
+                    host: "",
+                    routeDesc: routeInfo.0,
+                    isOnVPN: routeInfo.1,
+                    isSelected: false
+                )
+                grouped[groupKey]!.conns.append(conn)
+            default:
+                break
             }
-
-            let rawCmd = cols[0].replacingOccurrences(of: "\\x20", with: " ")
-            let (displayName, bundleID) = friendlyByPID[pid] ?? (rawCmd, nil)
-
-            let connKey = "\(remoteIP):\(remotePort)"
-            if grouped[pid] == nil {
-                grouped[pid] = (displayName, bundleID, [], Set<String>())
-            }
-            if grouped[pid]!.seen.contains(connKey) { continue }
-            grouped[pid]!.seen.insert(connKey)
-
-            let routeInfo: (String, Bool)
-            if let cached = routeCache[remoteIP] {
-                routeInfo = cached
-            } else {
-                routeInfo = inspectRouteBadge(ip: remoteIP, wifiDevice: wifiDevice, lanDevice: lanDevice)
-                routeCache[remoteIP] = routeInfo
-            }
-
-            let conn = AppConnection(
-                ip: remoteIP,
-                port: remotePort,
-                proto: proto,
-                state: "ESTABLISHED",
-                host: "",
-                routeDesc: routeInfo.0,
-                isOnVPN: routeInfo.1,
-                isSelected: false
-            )
-            grouped[pid]!.conns.append(conn)
         }
 
-        let result = grouped.map { (pid, entry) in
+        let result = grouped.values.map { entry in
             ScannedApp(
-                pid: pid,
+                pid: entry.ownerPID,
                 name: entry.name,
                 bundleID: entry.bundleID,
                 connections: entry.conns.sorted { ($0.ip, $0.port) < ($1.ip, $1.port) }

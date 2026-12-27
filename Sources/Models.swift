@@ -71,13 +71,15 @@ struct RouteRule: Identifiable, Codable, Equatable {
     var dnsServerID: UUID? = nil
     var syncHosts: Bool = true
     var resolvedIPs: [String] = []
+    var killSwitch: Bool = false
+    var appName: String? = nil
 
     // Runtime-only status fields (not persisted)
     var isActive: Bool = false
     var actualRouteDesc: String = ""
 
     enum CodingKeys: String, CodingKey {
-        case id, target, note, isEnabled, useVPN, routeVia, dnsServerID, syncHosts, resolvedIPs
+        case id, target, note, isEnabled, useVPN, routeVia, dnsServerID, syncHosts, resolvedIPs, killSwitch, appName
     }
 
     init(
@@ -90,6 +92,8 @@ struct RouteRule: Identifiable, Codable, Equatable {
         dnsServerID: UUID? = nil,
         syncHosts: Bool = true,
         resolvedIPs: [String] = [],
+        killSwitch: Bool = false,
+        appName: String? = nil,
         isActive: Bool = false,
         actualRouteDesc: String = ""
     ) {
@@ -102,6 +106,8 @@ struct RouteRule: Identifiable, Codable, Equatable {
         self.dnsServerID = dnsServerID
         self.syncHosts = syncHosts
         self.resolvedIPs = resolvedIPs
+        self.killSwitch = killSwitch
+        self.appName = appName
         self.isActive = isActive
         self.actualRouteDesc = actualRouteDesc
     }
@@ -117,25 +123,32 @@ struct RouteRule: Identifiable, Codable, Equatable {
         dnsServerID = try container.decodeIfPresent(UUID.self, forKey: .dnsServerID)
         syncHosts = try container.decodeIfPresent(Bool.self, forKey: .syncHosts) ?? true
         resolvedIPs = try container.decodeIfPresent([String].self, forKey: .resolvedIPs) ?? []
+        killSwitch = try container.decodeIfPresent(Bool.self, forKey: .killSwitch) ?? false
+        appName = try container.decodeIfPresent(String.self, forKey: .appName)
         isActive = false
         actualRouteDesc = ""
     }
 
+    var isAppRule: Bool {
+        guard let n = appName else { return false }
+        return !n.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
     var isCIDR: Bool {
-        target.contains("/")
+        !isAppRule && target.contains("/")
     }
 
     var isWildcardDomain: Bool {
-        IPValidator.isValidWildcardDomain(target)
+        !isAppRule && IPValidator.isValidWildcardDomain(target)
     }
 
     /// For `*.ir` returns `ir`; for `*.example.com` returns `example.com`.
     var wildcardSuffix: String? {
-        IPValidator.extractWildcardSuffix(from: target)
+        isAppRule ? nil : IPValidator.extractWildcardSuffix(from: target)
     }
 
     var isDomain: Bool {
-        !isWildcardDomain && !IPValidator.isValidTarget(target) && IPValidator.isValidDomain(target)
+        !isAppRule && !isWildcardDomain && !IPValidator.isValidTarget(target) && IPValidator.isValidDomain(target)
     }
 
     var normalizedDisplay: String {
@@ -146,7 +159,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
         if isWildcardDomain {
             return []
         }
-        if isDomain {
+        if isAppRule || isDomain {
             return resolvedIPs.filter { IPValidator.isValidIPv4($0) }.map { "-host \($0)" }
         }
         let cleaned = normalizedDisplay
@@ -158,7 +171,7 @@ struct RouteRule: Identifiable, Codable, Equatable {
         if isWildcardDomain {
             return []
         }
-        if isDomain {
+        if isAppRule || isDomain {
             return resolvedIPs.filter { IPValidator.isValidIPv4($0) }
         }
         if target.contains("/") {

@@ -20,6 +20,9 @@ SOURCES=(
     Sources/LeakCheckSheet.swift
     Sources/CertFinderManager.swift
     Sources/CertFinderSheet.swift
+    Sources/TrafficLogManager.swift
+    Sources/LogsWindowView.swift
+    Sources/KillSwitchManager.swift
     Sources/MenuBarPopoverView.swift
     Sources/NetworkManager.swift
     Sources/ContentView.swift

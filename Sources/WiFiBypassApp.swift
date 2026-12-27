@@ -210,5 +210,12 @@ struct WiFiBypassApp: App {
         }
         .defaultSize(width: 960, height: 740)
         .windowResizability(.contentMinSize)
+
+        Window("Traffic & Logs", id: "traffic-logs") {
+            LogsWindowView(manager: appDelegate.manager, vm: appDelegate.manager.trafficLogVM)
+                .preferredColorScheme(appDelegate.manager.themeMode.colorScheme)
+        }
+        .defaultSize(width: 1020, height: 680)
+        .windowResizability(.contentMinSize)
     }
 }

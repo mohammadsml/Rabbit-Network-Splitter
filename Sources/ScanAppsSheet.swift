@@ -371,17 +371,29 @@ struct ScanAppsSheet: View {
             .keyboardShortcut(.cancelAction)
 
             Button {
+                guard let app = scanner.selectedApp else { return }
+                let allIPs = Array(Set(app.connections.map(\.ip))).sorted()
+                manager.addOrUpdateAppRule(appName: app.name, initialIPs: allIPs, routeVia: scanner.importVia)
+                manager.showScanAppsSheet = false
+            } label: {
+                Label("Add App Rule", systemImage: "app.badge.checkmark")
+                    .font(.callout.weight(.semibold))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.indigo)
+            .disabled(scanner.selectedApp == nil)
+            .help("Add ONE single rule for this entire application (tracks all current & future IPs)")
+
+            Button {
                 let appName = scanner.selectedApp?.name ?? "Scanned App"
                 manager.importScannedIPs(scanner.selectedIPs, appName: appName, routeVia: scanner.importVia)
                 manager.showScanAppsSheet = false
             } label: {
-                Text("Import Selected (\(count))")
-                    .font(.callout.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
+                Text("Import IPs (\(count))")
+                    .font(.callout.weight(.medium))
+                    .padding(.horizontal, 4)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(RabbitTheme.accent)
+            .buttonStyle(.bordered)
             .disabled(count == 0)
         }
         .padding(.horizontal, 20)
