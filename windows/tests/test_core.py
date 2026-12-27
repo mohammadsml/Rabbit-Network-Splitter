@@ -21,6 +21,26 @@ class TestWindowsCore(unittest.TestCase):
         self.assertEqual(args, ["route", "ADD", "192.168.10.0", "MASK", "255.255.255.0", "192.168.1.1", "IF", "12"])
         del_cmd = "route del 1.1.1.1"
         self.assertEqual(net.build_route_command_args(del_cmd), ["route", "DELETE", "1.1.1.1"])
+        del_cidr = "route del 192.168.10.0/24"
+        self.assertEqual(net.build_route_command_args(del_cidr), ["route", "DELETE", "192.168.10.0", "MASK", "255.255.255.0"])
+
+    def test_is_vpn_interface_with_meta(self):
+        meta = {
+            "Local Area Connection 2": {
+                "ifIndex": 2,
+                "desc": "TAP-Windows Adapter V9 for OpenVPN Connect",
+                "media": "Unspecified",
+                "virtual": True,
+            },
+            "Wi-Fi": {
+                "ifIndex": 21,
+                "desc": "Intel(R) Wi-Fi 6E AX210 160MHz",
+                "media": "Native 802.11",
+                "virtual": False,
+            },
+        }
+        self.assertTrue(net.is_vpn_interface("Local Area Connection 2", meta))
+        self.assertFalse(net.is_vpn_interface("Wi-Fi", meta))
 
     def test_parse_endpoints_json(self):
         sample = """[

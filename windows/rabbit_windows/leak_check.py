@@ -1,11 +1,11 @@
-"""Leak Check & Lookup + Live Interface Traffic Monitor for Linux.
+"""Leak Check & Lookup + Live Interface Traffic Monitor for Windows.
 
 Implements:
 - Public IPv4 & IPv6 identity, geolocation, ASN/ISP, timezone, and PTR lookup
 - Native RFC 5389 STUN (WebRTC UDP) Binding Request leak probe
 - DNS Leak Test via bash.ws
 - IP / Domain Lookup & WHOIS summary
-- Live per-interface Download/Upload byte-rate tracking via `/proc/net/dev`
+- Live per-interface Download/Upload byte-rate tracking via PowerShell `Get-NetAdapterStatistics`
 """
 
 from __future__ import annotations
@@ -26,10 +26,10 @@ from typing import Optional
 
 from . import __version__
 from .models import IPValidator, country_flag
-from .network import inspect_route, reverse_dns
+from .network import get_adapter_bytes_map, get_adapter_meta_map, inspect_route, is_vpn_interface, reverse_dns
 
 STUN_MAGIC_COOKIE = 0x2112A442
-USER_AGENT = f"RabbitNetworkSplitter-Linux/{__version__}"
+USER_AGENT = f"RabbitNetworkSplitter-Windows/{__version__}"
 
 
 @dataclass
@@ -396,12 +396,18 @@ def parse_proc_net_dev(content: str) -> dict[str, tuple[int, int]]:
 def detect_internet_exit() -> tuple[str, str, bool, str]:
     """Return (display_label, device, is_vpn, local_ip)."""
     _, dev = inspect_route("1.1.1.1")
-    is_vpn = dev.startswith(("tun", "tap", "wg", "ppp", "utun"))
+    meta_map = get_adapter_meta_map() if os.name == "nt" else {}
+    info = meta_map.get(dev, {})
+    desc = str(info.get("desc") or "").lower()
+    media = str(info.get("media") or "").lower()
+    dev_l = dev.lower()
+
+    is_vpn = is_vpn_interface(dev, meta_map) if dev else False
     if is_vpn:
         label = f"Full-tunnel VPN ({dev})"
-    elif dev.startswith(("wl", "wlan")):
+    elif "802.11" in media or "wireless" in media or "wi-fi" in dev_l or "wifi" in dev_l or "wlan" in dev_l or "wireless" in desc or dev_l.startswith(("wl", "wlan")):
         label = f"Wi-Fi ({dev})"
-    elif dev.startswith(("en", "eth")):
+    elif "802.3" in media or "ethernet" in dev_l or "ethernet" in desc or "lan" in dev_l or dev_l.startswith(("en", "eth")):
         label = f"LAN ({dev})"
     else:
         label = dev or "Unknown"
@@ -418,7 +424,7 @@ def detect_internet_exit() -> tuple[str, str, bool, str]:
 
 
 class TrafficMonitor:
-    """Computes live per-interface download/upload bytes/sec from `/proc/net/dev`."""
+    """Computes live per-interface download/upload bytes/sec via Windows adapter stats (or `/proc/net/dev` fallback)."""
 
     def __init__(self) -> None:
         self._last_sample: dict[str, tuple[int, int]] = {}
@@ -426,18 +432,19 @@ class TrafficMonitor:
 
     def sample(self) -> TrafficSnapshot:
         via_label, via_dev, is_vpn, local_ip = detect_internet_exit()
-        proc_path = Path("/proc/net/dev")
         now = time.monotonic()
-        if not proc_path.exists():
-            return TrafficSnapshot(
-                internet_via=via_label,
-                internet_dev=via_dev,
-                is_vpn=is_vpn,
-                local_ip=local_ip,
-            )
-        try:
-            current = parse_proc_net_dev(proc_path.read_text(encoding="utf-8"))
-        except OSError:
+        current: dict[str, tuple[int, int]] = {}
+        if os.name == "nt":
+            current = get_adapter_bytes_map()
+        else:
+            proc_path = Path("/proc/net/dev")
+            if proc_path.exists():
+                try:
+                    current = parse_proc_net_dev(proc_path.read_text(encoding="utf-8"))
+                except OSError:
+                    current = {}
+
+        if not current:
             return TrafficSnapshot(
                 internet_via=via_label,
                 internet_dev=via_dev,
@@ -458,12 +465,16 @@ class TrafficMonitor:
                     if iface == via_dev:
                         total_down = d_bps
                         total_up = u_bps
-                    if iface == via_dev or iface.startswith(("tun", "tap", "wg", "wl", "wlan", "en", "eth")):
+                    if iface == via_dev or d_bps > 0 or u_bps > 0:
                         rates.append(InterfaceRate(name=iface, down_bps=d_bps, up_bps=u_bps))
 
         self._last_sample = current
         self._last_ts = now
         rates.sort(key=lambda r: (0 if r.name == via_dev else 1, -(r.down_bps + r.up_bps), r.name))
+        if total_down == 0.0 and total_up == 0.0 and rates:
+            top = max(rates, key=lambda r: r.down_bps + r.up_bps)
+            total_down = top.down_bps
+            total_up = top.up_bps
         return TrafficSnapshot(
             total_down_bps=total_down,
             total_up_bps=total_up,

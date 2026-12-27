@@ -48,7 +48,7 @@ class GeoIPManager:
         url = f"https://www.ipdeny.com/ipblocks/data/aggregated/{clean}-aggregated.zone"
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": f"RabbitNetworkSplitter-Linux/{__version__}"},
+            headers={"User-Agent": f"RabbitNetworkSplitter-Windows/{__version__}"},
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status != 200:

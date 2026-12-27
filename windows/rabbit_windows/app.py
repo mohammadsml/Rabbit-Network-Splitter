@@ -391,10 +391,14 @@ class ProfilesDialog(QDialog):
 
 
 class ScanAppsDialog(QDialog):
+    _scan_done = Signal(list)
+
     def __init__(self, parent: MainWindow) -> None:
         super().__init__(parent)
         self.win = parent
         self.apps: list[net.ScannedApp] = []
+        self._scanning = False
+        self._scan_done.connect(self._on_scan_done)
         self.setWindowTitle("Scan Running Apps & Import IPs")
         self.resize(760, 480)
 
@@ -402,14 +406,14 @@ class ScanAppsDialog(QDialog):
         hdr = QHBoxLayout()
         title_box = QVBoxLayout()
         title_box.addWidget(QLabel("<b>Scan Running Apps & Import IPs</b>"))
-        sub = QLabel("Inspect active IPv4 connections via ss / lsof and import them into your bypass list.")
+        sub = QLabel("Inspect active IPv4 connections via netstat / tasklist and import them into your bypass list.")
         sub.setStyleSheet("color: gray;")
         title_box.addWidget(sub)
         hdr.addLayout(title_box)
         hdr.addStretch()
-        rescan_btn = QPushButton("Rescan")
-        rescan_btn.clicked.connect(self.rescan)
-        hdr.addWidget(rescan_btn)
+        self.rescan_btn = QPushButton("Rescan")
+        self.rescan_btn.clicked.connect(self.rescan)
+        hdr.addWidget(self.rescan_btn)
         root.addLayout(hdr)
 
         split = QHBoxLayout()
@@ -423,7 +427,7 @@ class ScanAppsDialog(QDialog):
         self.conn_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         self.conn_table.setColumnWidth(0, 32)
         self.conn_table.setColumnWidth(1, 165)
-        self.conn_table.setColumnWidth(3, 120)
+        self.conn_table.setColumnWidth(3, 140)
         split.addWidget(self.conn_table, 1)
         root.addLayout(split, 1)
 
@@ -445,14 +449,35 @@ class ScanAppsDialog(QDialog):
         self.rescan()
 
     def rescan(self) -> None:
+        if self._scanning:
+            return
+        self._scanning = True
+        self.rescan_btn.setEnabled(False)
+        self.rescan_btn.setText("Scanning…")
+        self.app_list.clear()
+        self.conn_table.setRowCount(0)
+        self.app_list.addItem("Scanning active TCP connections…")
         wdev = self.win.wifi_endpoint.device if self.win.wifi_endpoint else ""
         ldev = self.win.lan_endpoint.device if self.win.lan_endpoint else ""
-        self.apps = net.scan_running_apps(wifi_dev=wdev, lan_dev=ldev)
+
+        def _worker() -> None:
+            apps = net.scan_running_apps(wifi_dev=wdev, lan_dev=ldev)
+            self._scan_done.emit(apps)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_scan_done(self, apps: list) -> None:
+        self._scanning = False
+        self.rescan_btn.setEnabled(True)
+        self.rescan_btn.setText("Rescan")
+        self.apps = list(apps)
         self.app_list.clear()
         for a in self.apps:
             self.app_list.addItem(f"{a.name} (PID {a.pid})  [{a.unique_ip_count}]")
         if self.apps:
             self.app_list.setCurrentRow(0)
+        else:
+            self.app_list.addItem("No active IPv4 connections found.")
 
     def show_connections(self, row: int) -> None:
         self.conn_table.setRowCount(0)
@@ -466,7 +491,7 @@ class ScanAppsDialog(QDialog):
             chk.setData(Qt.UserRole, conn.ip)
             self.conn_table.setItem(i, 0, chk)
             self.conn_table.setItem(i, 1, QTableWidgetItem(f"{conn.ip}:{conn.port}"))
-            self.conn_table.setItem(i, 2, QTableWidgetItem(conn.host or net.reverse_dns(conn.ip) or "—"))
+            self.conn_table.setItem(i, 2, QTableWidgetItem(conn.host or "—"))
             self.conn_table.setItem(i, 3, QTableWidgetItem(conn.route_desc))
 
     def import_selected(self) -> None:
@@ -492,14 +517,18 @@ class MainWindow(QMainWindow):
     _sig_nopass_done = Signal(bool, str)
     _sig_apply_done = Signal(list)
     _sig_update_done = Signal(object, str, bool)
+    _sig_net_done = Signal(object, object, int)
 
     def __init__(self, start_in_background: bool = False) -> None:
         super().__init__()
         self._busy = False
+        self._net_refreshing = False
+        self._static_route_count = 0
         self._sig_rule_resolved.connect(self._on_rule_resolved)
         self._sig_nopass_done.connect(self._on_nopass_done)
         self._sig_apply_done.connect(self._on_apply_done)
         self._sig_update_done.connect(self._on_update_done)
+        self._sig_net_done.connect(self._on_network_refreshed)
         self.store = RuleStore()
         self.geoip = GeoIPManager(self.store.geoip_dir)
         self.settings = self.store.load_settings()
@@ -988,7 +1017,22 @@ class MainWindow(QMainWindow):
         return ep.gateway if ep else ""
 
     def refresh_network(self) -> None:
-        self.wifi_endpoint, self.lan_endpoint = net.detect_endpoints()
+        if self._net_refreshing:
+            return
+        self._net_refreshing = True
+
+        def _worker() -> None:
+            wifi, lan = net.detect_endpoints()
+            count = net.count_static_routes()
+            self._sig_net_done.emit(wifi, lan, count)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_network_refreshed(self, wifi: object, lan: object, static_count: int) -> None:
+        self._net_refreshing = False
+        self.wifi_endpoint = wifi  # type: ignore[assignment]
+        self.lan_endpoint = lan  # type: ignore[assignment]
+        self._static_route_count = int(static_count)
         w_text = f"Wi-Fi ({self.wifi_endpoint.device}): {self.wifi_endpoint.gateway or 'Not detected'}" if self.wifi_endpoint else "Wi-Fi: Not detected"
         l_text = f"LAN ({self.lan_endpoint.device}): {self.lan_endpoint.gateway or 'Not detected'}" if self.lan_endpoint else "LAN: Not detected"
         self.wifi_lbl.setText(w_text)
@@ -1166,7 +1210,7 @@ class MainWindow(QMainWindow):
 
         self.table.resizeRowsToContents()
         enabled_count = sum(1 for r in self.rules if r.is_enabled)
-        self.rules_box.setTitle(f"Bypass Rules ({enabled_count} enabled)  •  Static routes on Windows: {net.count_static_routes()}")
+        self.rules_box.setTitle(f"Bypass Rules ({enabled_count} enabled)  •  Static routes on Windows: {self._static_route_count}")
 
     def _center(self, w: QWidget) -> QWidget:
         box = QWidget()
@@ -1185,7 +1229,15 @@ class MainWindow(QMainWindow):
             rule.dns_server_id = value
             if rule.is_domain:
                 dns = next((d for d in self.dns_servers if d.id == value), None)
-                rule.resolved_ips = net.resolve_ipv4(rule.target, dns.ip if dns else None)
+                dns_ip = dns.ip if dns else None
+                rule_id = rule.id
+                target = rule.target
+
+                def _resolve_bg() -> None:
+                    ips = net.resolve_ipv4(target, dns_ip)
+                    self._sig_rule_resolved.emit(rule_id, ips)
+
+                threading.Thread(target=_resolve_bg, daemon=True).start()
         elif field_name == "hosts":
             rule.sync_hosts = bool(value)
         elif field_name == "via":
@@ -1317,8 +1369,13 @@ class MainWindow(QMainWindow):
         self.apply_btn.setEnabled(True)
         self.apply_btn.setText("Apply Routes")
         self._refresh_rules_table()
+        self.refresh_network()
 
     def remove_rules(self) -> None:
+        if self._busy:
+            return
+        self._busy = True
+        self.apply_btn.setEnabled(False)
         lines: list[str] = []
         for r in self.rules:
             if r.is_wildcard_domain:
@@ -1326,29 +1383,41 @@ class MainWindow(QMainWindow):
             for t in (r.resolved_ips if r.is_domain else [r.target]):
                 if IPValidator.is_valid_target(t):
                     lines.append(f"route del {t}")
-        if lines:
-            net.execute_route_batch(lines)
-        net.sync_hosts_and_dns([], [])
-        self.log("Removed rule routes and WiFiBypass Windows hosts & NRPT entries.")
-        self._refresh_rules_table()
+
+        def _worker() -> None:
+            logs: list[str] = []
+            if lines:
+                ok, out = net.execute_route_batch(lines)
+                logs.append("Removed rule routes." if ok else f"Route removal error: {out}")
+            ok_h, out_h = net.sync_hosts_and_dns([], [])
+            logs.append("Removed WiFiBypass Windows hosts & NRPT entries." if ok_h else f"Hosts/NRPT cleanup error: {out_h}")
+            self._sig_apply_done.emit([[], logs])
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def reset_static_routes(self) -> None:
+        if self._busy:
+            return
         if QMessageBox.question(self, APP_NAME, "Remove all static routes added on this system?") != QMessageBox.Yes:
             return
-        rc, out = net._run([net.ip_binary(), "-4", "route", "show", "proto", "static"])
-        if rc != 0:
-            return
-        lines = []
-        for line in out.splitlines():
-            parts = line.split()
-            if parts and not line.startswith("default ") and IPValidator.is_valid_target(parts[0]):
-                lines.append(f"route del {parts[0]}")
-        if lines:
-            net.execute_route_batch(lines)
-            self.log(f"Reset {len(lines)} static route(s).")
-        self._refresh_rules_table()
+        self._busy = True
+        self.apply_btn.setEnabled(False)
+
+        def _worker() -> None:
+            prefixes = net.list_static_routes()
+            if not prefixes:
+                self._sig_apply_done.emit([[], ["No static routes found to reset."]])
+                return
+            lines = [f"route del {p}" for p in prefixes]
+            ok, out = net.execute_route_batch(lines)
+            msg = f"Reset {len(lines)} static route(s)." if ok else f"Reset error: {out}"
+            self._sig_apply_done.emit([[], [msg]])
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def apply_geo_routes(self) -> None:
+        if self._busy:
+            return
         lines: list[str] = []
         for g in self.geo_rules:
             if not g.is_enabled:
@@ -1361,23 +1430,42 @@ class MainWindow(QMainWindow):
             for cidr in self.geoip.load_cached(g.country_code):
                 lines.append(f"route replace {cidr} via {gw}{dev_part}")
             g.is_active = True
-        if lines:
-            ok, out = net.execute_route_batch(lines)
-            self.log(f"Applied {len(lines)} GeoIP CIDR route(s)." if ok else f"GeoIP error: {out}")
         self.save_active_profile()
-        self._refresh_rules_table()
+        if not lines:
+            self.log("No GeoIP routes to apply (check gateway and cached zones).")
+            self._refresh_rules_table()
+            return
+        self._busy = True
+        self.apply_btn.setEnabled(False)
+
+        def _worker() -> None:
+            ok, out = net.execute_route_batch(lines)
+            msg = f"Applied {len(lines)} GeoIP CIDR route(s)." if ok else f"GeoIP error: {out}"
+            self._sig_apply_done.emit([[], [msg]])
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def remove_geo_routes(self) -> None:
+        if self._busy:
+            return
         lines: list[str] = []
         for g in self.geo_rules:
             for cidr in self.geoip.load_cached(g.country_code):
                 lines.append(f"route del {cidr}")
             g.is_active = False
-        if lines:
-            net.execute_route_batch(lines)
-            self.log(f"Removed {len(lines)} GeoIP CIDR route(s).")
         self.save_active_profile()
-        self._refresh_rules_table()
+        if not lines:
+            self._refresh_rules_table()
+            return
+        self._busy = True
+        self.apply_btn.setEnabled(False)
+
+        def _worker() -> None:
+            ok, out = net.execute_route_batch(lines)
+            msg = f"Removed {len(lines)} GeoIP CIDR route(s)." if ok else f"GeoIP removal error: {out}"
+            self._sig_apply_done.emit([[], [msg]])
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     # MARK: - Dialogs & Updates
 

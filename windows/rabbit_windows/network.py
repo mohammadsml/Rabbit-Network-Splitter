@@ -213,40 +213,139 @@ $out | ConvertTo-Json -Compress -Depth 3
         return None, None
 
 
-def _get_if_index_map() -> dict[str, int]:
-    """Return mapping of adapter name -> Windows interface index."""
+def get_adapter_meta_map() -> dict[str, dict]:
+    """Return mapping of adapter name -> {ifIndex, desc, media, virtual}."""
     if os.name != "nt":
         return {}
-    rc, out = _run_ps(
-        "Get-NetAdapter -ErrorAction SilentlyContinue | Select-Object Name,ifIndex | ConvertTo-Json -Compress",
-        timeout=10,
+    ps = (
+        "Get-NetAdapter -ErrorAction SilentlyContinue | "
+        "Select-Object Name,ifIndex,InterfaceDescription,PhysicalMediaType,Virtual | "
+        "ConvertTo-Json -Compress"
     )
+    rc, out = _run_ps(ps, timeout=10)
     if rc != 0 or not out:
         return {}
     try:
         data = json.loads(out)
         items = [data] if isinstance(data, dict) else (data if isinstance(data, list) else [])
-        return {str(i["Name"]): int(i["ifIndex"]) for i in items if isinstance(i, dict) and "Name" in i and "ifIndex" in i}
+        meta: dict[str, dict] = {}
+        for i in items:
+            if not isinstance(i, dict) or not i.get("Name"):
+                continue
+            meta[str(i["Name"])] = {
+                "ifIndex": int(i.get("ifIndex", 0) or 0),
+                "desc": str(i.get("InterfaceDescription") or ""),
+                "media": str(i.get("PhysicalMediaType") or ""),
+                "virtual": bool(i.get("Virtual", False)),
+            }
+        return meta
     except Exception:
         return {}
 
 
-def inspect_route(ip: str) -> tuple[str, str]:
-    """Return (gateway, interface_alias) used by Windows for destination `ip`."""
-    if os.name != "nt" or not IPValidator.is_valid_ipv4(ip):
-        return "", ""
+def is_vpn_interface(name: str, meta_map: Optional[dict[str, dict]] = None) -> bool:
+    """Detect whether a Windows interface is a VPN adapter using both alias and description."""
+    if not name:
+        return False
+    desc = ""
+    if meta_map and name in meta_map:
+        desc = str(meta_map[name].get("desc") or "")
+        if _is_vpn_adapter(name, desc):
+            return True
+        if meta_map[name].get("virtual") and "bluetooth" not in f"{name} {desc}".lower() and "hyper-v" not in f"{name} {desc}".lower():
+            return "vpn" in f"{name} {desc}".lower() or "tap" in f"{name} {desc}".lower() or "tun" in f"{name} {desc}".lower()
+    return _is_vpn_adapter(name, desc)
+
+
+def get_adapter_bytes_map() -> dict[str, tuple[int, int]]:
+    """Return {adapter_name: (received_bytes, sent_bytes)} via Get-NetAdapterStatistics."""
+    if os.name != "nt":
+        return {}
     ps = (
-        f"$r = Find-NetRoute -RemoteIPAddress '{ip}' -ErrorAction SilentlyContinue | Select-Object -First 1; "
-        "if ($r) { [PSCustomObject]@{ NextHop = $r.NextHop; InterfaceAlias = $r.InterfaceAlias } | ConvertTo-Json -Compress }"
+        "Get-NetAdapterStatistics -ErrorAction SilentlyContinue | "
+        "Select-Object Name,ReceivedBytes,SentBytes | ConvertTo-Json -Compress"
     )
     rc, out = _run_ps(ps, timeout=8)
     if rc != 0 or not out:
-        return "", ""
+        return {}
     try:
         data = json.loads(out)
-        return str(data.get("NextHop") or ""), str(data.get("InterfaceAlias") or "")
+        items = [data] if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        res: dict[str, tuple[int, int]] = {}
+        for i in items:
+            if not isinstance(i, dict) or not i.get("Name"):
+                continue
+            rx = int(i.get("ReceivedBytes", 0) or 0)
+            tx = int(i.get("SentBytes", 0) or 0)
+            res[str(i["Name"])] = (rx, tx)
+        return res
     except Exception:
-        return "", ""
+        return {}
+
+
+def list_static_routes() -> list[str]:
+    """Return IPv4 static route CIDR prefixes added on Windows (excluding default/loopback/multicast)."""
+    if os.name != "nt":
+        return []
+    ps = (
+        "Get-NetRoute -AddressFamily IPv4 -Protocol NetMgmt -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.DestinationPrefix -ne '0.0.0.0/0' -and $_.DestinationPrefix -notmatch '^(127|224|239|255)\\.' } | "
+        "Select-Object -ExpandProperty DestinationPrefix"
+    )
+    rc, out = _run_ps(ps, timeout=10)
+    if rc != 0 or not out:
+        return []
+    prefixes: list[str] = []
+    seen: set[str] = set()
+    for line in out.splitlines():
+        p = line.strip()
+        if p and IPValidator.is_valid_target(p) and p not in seen:
+            seen.add(p)
+            prefixes.append(p)
+    return prefixes
+
+
+def _get_if_index_map() -> dict[str, int]:
+    """Return mapping of adapter name -> Windows interface index."""
+    meta = get_adapter_meta_map()
+    return {name: info["ifIndex"] for name, info in meta.items() if info.get("ifIndex")}
+
+
+def inspect_route(ip: str) -> tuple[str, str]:
+    """Return (gateway, interface_alias) used by Windows for destination `ip`."""
+    res = inspect_routes_batch([ip])
+    return res.get(ip, ("", ""))
+
+
+def inspect_routes_batch(ips: list[str]) -> dict[str, tuple[str, str]]:
+    """Batch-query Windows routing table for multiple IPv4 destinations in a single PowerShell call."""
+    if os.name != "nt":
+        return {}
+    valid_ips = sorted({ip.strip() for ip in ips if IPValidator.is_valid_ipv4(ip)})
+    if not valid_ips:
+        return {}
+    ip_list_ps = ",".join(f"'{ip}'" for ip in valid_ips)
+    ps = (
+        f"$ips = @({ip_list_ps}); "
+        "$out = foreach ($ip in $ips) { "
+        "  $r = Find-NetRoute -RemoteIPAddress $ip -ErrorAction SilentlyContinue | Select-Object -First 1; "
+        "  if ($r) { [PSCustomObject]@{ IP = $ip; NextHop = [string]$r.NextHop; InterfaceAlias = [string]$r.InterfaceAlias } } "
+        "}; "
+        "$out | ConvertTo-Json -Compress"
+    )
+    rc, out = _run_ps(ps, timeout=20)
+    if rc != 0 or not out:
+        return {}
+    try:
+        data = json.loads(out)
+        items = [data] if isinstance(data, dict) else (data if isinstance(data, list) else [])
+        res: dict[str, tuple[str, str]] = {}
+        for i in items:
+            if isinstance(i, dict) and i.get("IP"):
+                res[str(i["IP"])] = (str(i.get("NextHop") or ""), str(i.get("InterfaceAlias") or ""))
+        return res
+    except Exception:
+        return {}
 
 
 def count_static_routes() -> int:
@@ -320,6 +419,8 @@ def build_route_command_args(line: str, if_map: Optional[dict[str, int]] = None)
         return None
 
     if action == "del":
+        if mask != "255.255.255.255":
+            return ["route", "DELETE", network, "MASK", mask]
         return ["route", "DELETE", network]
 
     if action == "replace":
@@ -437,11 +538,12 @@ def sync_hosts_and_dns(entries: list[str | tuple[str, str]], resolvers: list[tup
         if IPValidator.is_valid_resolver_suffix(domain) and IPValidator.is_valid_ipv4(dns_ip)
     ]
     ps_lines = [
-        f"Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Comment -eq '{NRPT_COMMENT}' }} | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue"
+        "$ErrorActionPreference = 'Stop'",
+        f"Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object {{ $_.Comment -eq '{NRPT_COMMENT}' }} | Remove-DnsClientNrptRule -Force -ErrorAction SilentlyContinue",
     ]
     for domain, dns_ip in valid_res:
         ps_lines.append(
-            f"Add-DnsClientNrptRule -Namespace '.{domain}' -NameServers @('{dns_ip}') -Comment '{NRPT_COMMENT}' -ErrorAction SilentlyContinue | Out-Null"
+            f"Add-DnsClientNrptRule -Namespace '.{domain}' -NameServers @('{dns_ip}') -Comment '{NRPT_COMMENT}' | Out-Null"
         )
     rc, out = _run_ps("; ".join(ps_lines), timeout=20)
     _run(["ipconfig", "/flushdns"], timeout=10)
@@ -519,14 +621,19 @@ def scan_running_apps(wifi_dev: str = "", lan_dev: str = "") -> list[ScannedApp]
     if rc != 0:
         return []
 
+    parsed_conns = [(pid, ip, port) for pid, ip, port in parse_netstat_tcp(net_out) if pid != 0]
+    unique_ips = sorted({ip for _, ip, _ in parsed_conns})
+    meta_map = get_adapter_meta_map()
+    route_map = inspect_routes_batch(unique_ips) if unique_ips else {}
+
     grouped: dict[int, tuple[str, list[AppConnection], set[str]]] = {}
-    route_cache: dict[str, tuple[str, bool]] = {}
+    badge_cache: dict[str, tuple[str, bool]] = {}
 
     def _badge(ip: str) -> tuple[str, bool]:
-        if ip in route_cache:
-            return route_cache[ip]
-        _, dev = inspect_route(ip)
-        if dev and _is_vpn_adapter(dev, ""):
+        if ip in badge_cache:
+            return badge_cache[ip]
+        _, dev = route_map.get(ip, ("", ""))
+        if dev and is_vpn_interface(dev, meta_map):
             res = (f"VPN ({dev})", True)
         elif wifi_dev and dev.lower() == wifi_dev.lower():
             res = (f"Wi-Fi ({dev})", False)
@@ -534,12 +641,10 @@ def scan_running_apps(wifi_dev: str = "", lan_dev: str = "") -> list[ScannedApp]
             res = (f"LAN ({dev})", False)
         else:
             res = (dev or "Unknown", False)
-        route_cache[ip] = res
+        badge_cache[ip] = res
         return res
 
-    for pid, remote_ip, remote_port in parse_netstat_tcp(net_out):
-        if pid == 0:
-            continue
+    for pid, remote_ip, remote_port in parsed_conns:
         key = f"{remote_ip}:{remote_port}"
         name = pid_names.get(pid, f"PID {pid}")
         if pid not in grouped:
