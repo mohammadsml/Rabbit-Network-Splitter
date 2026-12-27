@@ -1,4 +1,4 @@
-name: Windows Build & Beta Release
+name: Windows Build & Release
 
 on:
   push:
@@ -58,29 +58,23 @@ jobs:
       - name: Package zip
         shell: pwsh
         run: |
-          Compress-Archive -Path "dist/Rabbit-Network-Splitter-Windows.exe" -DestinationPath "Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip" -Force
-          Get-Item Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip | Select-Object Name, Length
+          Compress-Archive -Path "dist/Rabbit-Network-Splitter-Windows.exe" -DestinationPath "Rabbit-Network-Splitter-Windows-v1.9.2.zip" -Force
+          Get-Item Rabbit-Network-Splitter-Windows-v1.9.2.zip | Select-Object Name, Length
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Rabbit-Network-Splitter-Windows-beta
-          path: Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip
+          name: Rabbit-Network-Splitter-Windows
+          path: Rabbit-Network-Splitter-Windows-v1.9.2.zip
 
-      - name: Upload Windows asset to Latest Release (and beta pre-release if present)
+      - name: Upload Windows asset to Latest Release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $asset = "Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip"
+          $asset = "Rabbit-Network-Splitter-Windows-v1.9.2.zip"
           $latestTag = gh release view --json tagName -q .tagName 2>$null
           if ($LASTEXITCODE -eq 0 -and $latestTag) {
             Write-Output "Uploading $asset to latest main release: $latestTag"
             gh release upload $latestTag $asset --clobber
-          }
-          $betaTag = "v1.9.2-windows-beta"
-          gh release view $betaTag *> $null
-          if ($LASTEXITCODE -eq 0 -and $betaTag -ne $latestTag) {
-            Write-Output "Updating pre-release: $betaTag"
-            gh release upload $betaTag $asset --clobber
           }

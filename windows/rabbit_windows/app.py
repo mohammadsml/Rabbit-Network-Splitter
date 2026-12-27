@@ -1206,7 +1206,7 @@ class MainWindow(QMainWindow):
             top.addWidget(icon_lbl)
         title_col = QVBoxLayout()
         t_lbl = QLabel(f"<b style='font-size:15px'>{APP_NAME}</b>")
-        s_lbl = QLabel("Route selected IPs, domains & countries over Wi-Fi, LAN, or VPN (Windows Beta)")
+        s_lbl = QLabel("Route selected IPs, domains & countries over Wi-Fi, LAN, or VPN")
         s_lbl.setStyleSheet("color: gray; font-size: 11px;")
         title_col.addWidget(t_lbl)
         title_col.addWidget(s_lbl)
