@@ -31,7 +31,7 @@ struct ContentView: View {
             footerBar
         }
         .padding(16)
-        .frame(minWidth: 720, minHeight: 610)
+        .frame(minWidth: 980, minHeight: 610)
         .preferredColorScheme(manager.themeMode.colorScheme)
         .sheet(isPresented: $manager.showScanAppsSheet) {
             ScanAppsSheet(manager: manager, scanner: manager.appScanner)
@@ -841,10 +841,14 @@ struct ContentView: View {
                                 HStack(spacing: 6) {
                                     Text(rule.target)
                                         .font(.system(.body, design: .monospaced))
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
                                         .foregroundStyle(rule.isEnabled ? .primary : .secondary)
                                     if rule.isAppRule {
                                         Text("App")
                                             .font(.caption2.weight(.medium))
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
                                             .background(Color.indigo.opacity(0.22))
@@ -853,6 +857,8 @@ struct ContentView: View {
                                     } else if rule.isWildcardDomain {
                                         Text("Wildcard DNS")
                                             .font(.caption2.weight(.medium))
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
                                             .background(isDark ? Color.blue.opacity(0.22) : Color.blue.opacity(0.14))
@@ -861,6 +867,8 @@ struct ContentView: View {
                                     } else if rule.isDomain {
                                         Text("Domain")
                                             .font(.caption2.weight(.medium))
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
                                             .background(isDark ? Color.white.opacity(0.14) : Color.accentColor.opacity(0.14))
@@ -871,29 +879,40 @@ struct ContentView: View {
                                 if rule.isAppRule {
                                     Text("→ \(rule.resolvedIPs.count) IP(s) tracked (old + live)")
                                         .font(.system(.caption2, design: .monospaced))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
                                         .foregroundStyle(.secondary)
                                 } else if rule.isWildcardDomain {
                                     let suffix = rule.wildcardSuffix ?? ""
                                     if let dns = manager.dnsServer(for: rule.dnsServerID) {
                                         Text("→ /etc/resolver/\(suffix) (\(dns.ip)) • DNS only (use GeoIP to bypass traffic)")
                                             .font(.system(.caption2, design: .monospaced))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
                                             .foregroundStyle(.secondary)
                                     } else {
                                         Text("Select a DNS server for /etc/resolver/\(suffix)")
                                             .font(.system(.caption2, design: .monospaced))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
                                             .foregroundStyle(.orange)
                                     }
                                 } else if rule.isDomain {
                                     Text(rule.resolvedIPs.isEmpty ? "DNS not resolved yet" : "→ \(rule.resolvedIPs.joined(separator: ", "))")
                                         .font(.system(.caption2, design: .monospaced))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
                                         .foregroundStyle(rule.resolvedIPs.isEmpty ? .orange : .secondary)
                                 }
                                 if !rule.note.isEmpty {
                                     Text(rule.note)
                                         .font(.caption)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
                                         .foregroundStyle(.secondary)
                                 }
                             }
+                            .frame(minWidth: 220, alignment: .leading)
 
                             Spacer(minLength: 8)
 
