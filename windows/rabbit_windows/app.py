@@ -2402,7 +2402,7 @@ class MainWindow(QMainWindow):
                 logs.append(out if hosts_ok else f"DNS sync error: {out}")
 
             new_ks_sig = (tuple(sorted(set(ks_targets))), wifi_dev_ks, lan_dev_ks)
-            if new_ks_sig != last_ks_sig and (ks_targets or last_ks_sig is not None):
+            if new_ks_sig != last_ks_sig and (ks_targets or last_ks_sig is not None or net.is_kill_switch_active()):
                 ks_ok, out = net.sync_per_rule_kill_switch(ks_targets, wifi_dev=wifi_dev_ks, lan_dev=lan_dev_ks)
                 logs.append(out if ks_ok else f"Kill Switch error: {out}")
 
@@ -2450,7 +2450,7 @@ class MainWindow(QMainWindow):
         for r in self.rules:
             if r.is_wildcard_domain:
                 continue
-            for t in (r.resolved_ips if r.is_domain else [r.target]):
+            for t in (r.resolved_ips if (r.is_domain or r.is_app_rule) else [r.target]):
                 if IPValidator.is_valid_target(t):
                     lines.append(f"route del {t}")
 
@@ -2461,6 +2461,10 @@ class MainWindow(QMainWindow):
                 logs.append("Removed rule routes." if ok else f"Route removal error: {out}")
             ok_h, out_h = net.sync_hosts_and_dns([], [])
             logs.append("Removed WiFiBypass Windows hosts & NRPT entries." if ok_h else f"Hosts/NRPT cleanup error: {out_h}")
+            ok_k, out_k = net.sync_per_rule_kill_switch([])
+            logs.append(out_k if ok_k else f"Kill Switch cleanup error: {out_k}")
+            self._last_hosts_sig = None
+            self._last_ks_sig = None
             self._sig_apply_done.emit([[], logs])
 
         threading.Thread(target=_worker, daemon=True).start()
@@ -2474,14 +2478,20 @@ class MainWindow(QMainWindow):
         self.apply_btn.setEnabled(False)
 
         def _worker() -> None:
+            logs: list[str] = []
             prefixes = net.list_static_routes()
-            if not prefixes:
-                self._sig_apply_done.emit([[], ["No static routes found to reset."]])
-                return
-            lines = [f"route del {p}" for p in prefixes]
-            ok, out = net.execute_route_batch(lines)
-            msg = f"Reset {len(lines)} static route(s)." if ok else f"Reset error: {out}"
-            self._sig_apply_done.emit([[], [msg]])
+            if prefixes:
+                lines = [f"route del {p}" for p in prefixes]
+                ok, out = net.execute_route_batch(lines)
+                logs.append(f"Reset {len(lines)} static route(s)." if ok else f"Reset error: {out}")
+            else:
+                logs.append("No static routes found to reset.")
+            ok_k, out_k = net.sync_per_rule_kill_switch([])
+            if not ok_k:
+                logs.append(f"Kill Switch cleanup error: {out_k}")
+            self._last_hosts_sig = None
+            self._last_ks_sig = None
+            self._sig_apply_done.emit([[], logs])
 
         threading.Thread(target=_worker, daemon=True).start()
 
