@@ -67,20 +67,20 @@ jobs:
           name: Rabbit-Network-Splitter-Windows-beta
           path: Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip
 
-      - name: Publish GitHub Pre-Release (v1.9.2-windows-beta)
+      - name: Upload Windows asset to Latest Release (and beta pre-release if present)
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = "v1.9.2-windows-beta"
           $asset = "Rabbit-Network-Splitter-Windows-v1.9.2-beta.zip"
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $tag $asset --clobber
-          } else {
-            gh release create $tag $asset `
-              --target windows `
-              --prerelease `
-              --title "v1.9.2 Windows Beta (PySide6 / Qt6)" `
-              --notes "First Windows beta build from the \`windows\` branch.`n`n- Standalone single-file \`.exe\` with \`--uac-admin\` (prompts Run as Administrator once on launch)`n- Split-Routing via \`route.exe\`, Split-DNS & Wildcard DNS via Windows NRPT + hosts file`n- GeoIP Country Bypass, Leak Check & Lookup, Scan Running Apps, Profiles & JSON Backup, System Tray Popover`n`nPlease test on Windows 10/11 and report any issues before merging to \`main\`."
+          $latestTag = gh release view --json tagName -q .tagName 2>$null
+          if ($LASTEXITCODE -eq 0 -and $latestTag) {
+            Write-Output "Uploading $asset to latest main release: $latestTag"
+            gh release upload $latestTag $asset --clobber
+          }
+          $betaTag = "v1.9.2-windows-beta"
+          gh release view $betaTag *> $null
+          if ($LASTEXITCODE -eq 0 -and $betaTag -ne $latestTag) {
+            Write-Output "Updating pre-release: $betaTag"
+            gh release upload $betaTag $asset --clobber
           }
